@@ -14,6 +14,14 @@ jobs:
         run: uv sync --project loader
       - name: Stub-based test subset (no live services)
         working-directory: loader
+        env:
+          # The stub HTTP servers do not validate credentials, but the loaders'
+          # config resolution (load_graph.py / load_neo4j.py) refuses to run without
+          # SURREAL_PASS/NEO4J_PASS env or runtime/*.pass files — and those files are
+          # gitignored, so absent on a fresh checkout. Dummy values satisfy that
+          # precondition only; no live service ever sees them.
+          SURREAL_PASS: ci-stub-pass
+          NEO4J_PASS: ci-stub-pass
         run: uv run pytest -q tests --ignore=tests/test_kb_mcp.py
       # test_kb_mcp.py is excluded: it is an integration suite against the live loopback stores
       # (SurrealDB :8123, Neo4j :7687) plus canonical JSONL — live services are out of CI scope
