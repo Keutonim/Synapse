@@ -10,7 +10,7 @@ exists. They are integration tests against the live loopback stores (SurrealDB
   kb_neighbors in/out edges separated by direction and type (A1-corrected)
   kb_stats    counts == canon JSONL parsed counts (labels/confidence/edge-types)
   kb_neo      A13 read-only guard incl. newline/tab/CALL-with-writes bypasses
-  store-down  {"error":"store_unavailable","hint":"tools/start-all.ps1 start"}
+  store-down  {"error":"store_unavailable","hint":"tools/start-all.ps1 start (Windows) | tools/start-all.sh (Linux)"}
   stdio       MCP initialize/tools/list/tools/call + RU UTF-8 roundtrip as data
 
 kb_mcp is imported lazily inside each test so the RED run shows per-test
@@ -258,7 +258,8 @@ def test_kb_neo_read_with_write_literal(stores_up):
 
 DEAD_SURREAL = "http://127.0.0.1:1"          # reserved port, instant refusal
 DEAD_NEO = "bolt://127.0.0.1:1"
-STORE_DOWN = {"error": "store_unavailable", "hint": "tools/start-all.ps1 start"}
+STORE_DOWN = {"error": "store_unavailable",
+              "hint": "tools/start-all.ps1 start (Windows) | tools/start-all.sh (Linux)"}
 
 
 def test_store_down_surreal(monkeypatch):

@@ -1,5 +1,7 @@
 # Synapse
-
+<p align="center">
+  <img src="Synapse.png" alt="Synapse — Your personal graph knowledge base for AI agents" width="100%">
+</p>
 A local-first knowledge graph that runs entirely on your machine: plain JSONL files are the
 source of truth, and two derived stores (SurrealDB and Neo4j) are rebuilt from them in seconds.
 Search is hybrid: morphological Russian and English BM25 plus 768-dimensional vector search
@@ -46,6 +48,39 @@ recreated deterministically from canon. The canon itself is append-friendly and 
   (Eclipse Adoptium at `C:\Program Files\Eclipse Adoptium`).
 - Ollama with the embedding model: `ollama pull embeddinggemma:300m`.
 
+### Linux (bash) requirements
+
+- Linux (or WSL2) with bash; `curl`, [uv](https://docs.astral.sh/uv/), Python 3.12
+  (uv can provision it: `uv python install 3.12`).
+- SurrealDB 3.x: put the binary at `runtime/surreal` (official installer:
+  `curl --proto '=https' --tlsv1.2 -sSf https://install.surrealdb.com | sh` — copy/link the
+  resulting binary to `runtime/surreal`), or use the docker-compose path below. A binary
+  stored elsewhere can be advertised via the `SURREAL_BIN` environment variable.
+- JDK 21 via `JAVA_HOME` (e.g. `export JAVA_HOME=/usr/lib/jvm/jdk-21`); Neo4j Community
+  Edition 2026.07.x unpacked so that `runtime/neo4j/lib`, `runtime/neo4j/conf` and
+  `runtime/neo4j/bin` exist (same as on Windows).
+- Ollama: official install (`curl -fsSL https://ollama.com/install.sh | sh`, creates a
+  system service; the scripts detect it by the port check), then
+  `ollama pull embeddinggemma:300m`.
+
+### Docker (alternative provisioning)
+
+`docker-compose.yml` raises SurrealDB + Neo4j + Ollama as loopback-only containers — an
+alternative to provisioning `runtime/surreal` and `runtime/neo4j` by hand:
+
+```
+cp runtime/surreal.pass.example runtime/surreal.pass    # python and ui/server.py still read runtime/*.pass
+cp runtime/neo4j.pass.example   runtime/neo4j.pass
+export SURREAL_PASS=$(cat runtime/surreal.pass)
+export NEO4J_PASSWORD=$(cat runtime/neo4j.pass)
+docker compose up -d
+docker compose exec ollama ollama pull embeddinggemma:300m
+```
+
+Mutually exclusive with `tools/*.sh` on the same host ports — never run both at once.
+Compose keeps its stores in separate dirs (`runtime/*-compose`), so container and native
+data never mix.
+
 ## Quickstart
 
 1. Configure `runtime/` (all of it is gitignored, never committed):
@@ -54,6 +89,14 @@ recreated deterministically from canon. The canon itself is append-friendly and 
    copy runtime\surreal.pass.example runtime\surreal.pass
    copy runtime\neo4j.pass.example   runtime\neo4j.pass
    copy runtime\secret-deny.txt.example runtime\secret-deny.txt
+   ```
+
+   On Linux (bash) the same step is `cp`:
+
+   ```
+   cp runtime/surreal.pass.example     runtime/surreal.pass
+   cp runtime/neo4j.pass.example       runtime/neo4j.pass
+   cp runtime/secret-deny.txt.example  runtime/secret-deny.txt
    ```
 
    - `runtime/surreal.pass`: password for the SurrealDB `root` user. If the file is missing,
@@ -71,6 +114,12 @@ recreated deterministically from canon. The canon itself is append-friendly and 
 
    ```
    powershell -NoProfile -ExecutionPolicy Bypass -File tools\start-all.ps1
+   ```
+
+   Linux equivalent:
+
+   ```
+   tools/start-all.sh
    ```
 
    The script is idempotent. If the SurrealDB namespace `kb` is empty, it automatically
@@ -99,6 +148,10 @@ agent needs:
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\start-all.ps1 -Headless
 ```
 
+Linux equivalent: `tools/start-all.sh --headless` (or `--agent`). The JSON contract and the
+exit codes are identical to the Windows run — the LAST stdout line parses with exactly these
+keys: `mode, ok, surreal, neo4j, ollama, model, model_available, ns_kb, rebuild_ok, ports, ts`.
+
 `-Agent` is an alias for `-Headless`. Example output (last line):
 
 ```json
@@ -125,6 +178,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\surreal.ps1 stop
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\ollama.ps1 stop   # optional; the tray app usually owns Ollama
 ```
 
+Linux equivalent — either the stop chain one by one, or one command:
+
+```
+tools/stop-all.sh
+```
+
+Per-service control on Linux: `tools/surreal.sh start|stop|status [--port 8123]`,
+`tools/neo4j.sh start|stop|status`, `tools/ollama.sh start|stop|status`,
+`ui/ui.sh start|stop|status` — same stdout lines and exit codes as the ps1 twins.
+
 ## CLI reference (`loader/ask.py`)
 
 | Command | Purpose |
@@ -145,6 +208,8 @@ Passwords are picked up automatically from `runtime/*.pass` (or via the `SURREAL
 tools: `kb_search`, `kb_node`, `kb_neighbors`, `kb_stats`, `kb_neo`. After installing the loader
 environment (`cd loader && uv sync`), register it in your MCP client, for example:
 
+Windows (`uv sync` puts the venv python at `loader\.venv\Scripts\python.exe`):
+
 ```json
 {
   "mcpServers": {
@@ -156,9 +221,25 @@ environment (`cd loader && uv sync`), register it in your MCP client, for exampl
 }
 ```
 
+Linux/WSL (same venv, POSIX layout `loader/.venv/bin/python`; use the real absolute path
+of your clone):
+
+```json
+{
+  "mcpServers": {
+    "kb": {
+      "command": "/path/to/Synapse/loader/.venv/bin/python",
+      "args": ["/path/to/Synapse/loader/kb_mcp.py"]
+    }
+  }
+}
+```
+
 No env block is needed: pass files are read at request time and endpoints default to loopback.
 If a store is down, every tool answers `{"error": "store_unavailable",
-"hint": "tools/start-all.ps1 start"}`: raise the stack with that command (or `-Headless`) and retry.
+"hint": "tools/start-all.ps1 start (Windows) | tools/start-all.sh (Linux)"}`: raise the stack —
+`powershell -NoProfile -ExecutionPolicy Bypass -File tools\start-all.ps1` on Windows or
+`tools/start-all.sh` on Linux (add `-Headless` / `--headless` for agent mode) — and retry.
 
 An anonymized operational skill for agents ships in `skills/graph/SKILL.md` (Russian, matching
 the UI language).

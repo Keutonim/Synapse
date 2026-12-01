@@ -57,6 +57,10 @@ powershell -File ui\ui.ps1 start
 powershell -File tools\ollama.ps1 start       # редко нужен: tray-приложение Ollama само держит serve :11434
 ```
 
+**Linux/WSL:** те же команды через bash-скрипты: `tools/start-all.sh [--headless|--agent]`,
+`tools/stop-all.sh`, `tools/surreal.sh|neo4j.sh|ollama.sh start|stop|status`, `ui/ui.sh`;
+контракты (включая headless-JSON и коды выходов) идентичны ps1.
+
 **Готовность стека:** порты 8123/7687/7474/11434/8321 слушаются; `ollama list` содержит
 `embeddinggemma:300m`; `GET http://127.0.0.1:8321/api/stats` возвращает ненулевые счётчики.
 Актуальные количества узлов/рёбер НЕ запоминать и не хардкодить — проверяй через `kb_stats` / `ask.py stats`.

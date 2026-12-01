@@ -271,7 +271,8 @@ def test_kb_search_err_warning_order_and_connfail_store_down(kb):
 
     m2, fake2 = kb(conn_fail_batch=True)
     res2 = m2.kb_search("w1 w2")
-    assert res2 == {"error": "store_unavailable", "hint": "tools/start-all.ps1 start"}
+    assert res2 == {"error": "store_unavailable",
+                    "hint": "tools/start-all.ps1 start (Windows) | tools/start-all.sh (Linux)"}
 
 
 def test_kb_neighbors_parity_and_collapse(kb):
@@ -304,4 +305,5 @@ def test_kb_stats_parity_and_collapse_and_store_down(kb):
 
     m2, fake2 = kb(conn_fail_batch=True)
     res2 = m2.kb_stats()
-    assert res2 == {"error": "store_unavailable", "hint": "tools/start-all.ps1 start"}
+    assert res2 == {"error": "store_unavailable",
+                    "hint": "tools/start-all.ps1 start (Windows) | tools/start-all.sh (Linux)"}

@@ -48,7 +48,7 @@ TABLES = [l.lower() for l in LABELS]
 def _read_pass(name):
     f = ROOT / "runtime" / name
     if not f.exists():
-        sys.exit(f"missing {f} — start services first (tools/start-all.ps1)")
+        sys.exit(f"missing {f} — start services first (tools/start-all.ps1 on Windows, tools/start-all.sh on Linux)")
     return f.read_text(encoding="utf-8").strip()
 
 SURREAL_AUTH = None   # set in main(); basic-auth header value
