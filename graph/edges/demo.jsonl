@@ -1,0 +1,13 @@
+{"src":"proj:aurora-notes","type":"HAS_COMPONENT","dst":"comp:aurora-notes/api","evidence":[{"src":"demo/src/api/main.py","note":"API is part of the project"}],"confidence":"verified"}
+{"src":"proj:aurora-notes","type":"HAS_COMPONENT","dst":"comp:aurora-notes/sync-engine","evidence":[{"src":"demo/src/sync/engine.py","note":"sync engine is part of the project"}],"confidence":"verified"}
+{"src":"proj:aurora-notes","type":"USES","dst":"tech:fastapi","evidence":[{"src":"demo/src/api/main.py","note":"framework import"}],"confidence":"verified"}
+{"src":"comp:aurora-notes/api","type":"USES","dst":"tech:demo-db","evidence":[{"src":"demo/src/api/main.py","note":"storage layer usage"}],"confidence":"verified"}
+{"src":"comp:aurora-notes/sync-engine","type":"USES","dst":"tech:sqlite","evidence":[{"src":"demo/src/sync/engine.py","note":"local cache storage"}],"confidence":"verified"}
+{"src":"proj:aurora-notes","type":"DEPLOYED_ON","dst":"srv:demo-host","evidence":[{"src":"demo/infra/deploy.md","note":"deployment record"}],"confidence":"verified"}
+{"src":"pat:demo-hwid-guard","type":"IMPLEMENTED_BY","dst":"comp:aurora-notes/api","evidence":[{"src":"demo/src/license/guard.py","note":"token checks live in the API component"}],"confidence":"verified"}
+{"src":"pat:demo-offline-cache","type":"IMPLEMENTED_BY","dst":"comp:aurora-notes/sync-engine","evidence":[{"src":"demo/src/sync/engine.py","note":"cache-first read path"}],"confidence":"verified"}
+{"src":"pat:demo-offline-cache","type":"DOCUMENTED_IN","dst":"dos:aurora-notes-overview","evidence":[{"src":"dossiers/demo/aurora-notes-overview.md","note":"architecture dossier"}],"confidence":"verified"}
+{"src":"pat:demo-idempotent-sync","type":"SOLVES","dst":"pat:demo-offline-cache","props":{"note":"retries in the offline cache must stay idempotent"},"evidence":[{"src":"demo/docs/design-notes.md","note":"design discussion of retry semantics"}],"confidence":"documented"}
+{"src":"dos:aurora-notes-overview","type":"PART_OF","dst":"proj:aurora-notes","evidence":[{"src":"dossiers/demo/aurora-notes-overview.md","note":"dossier covers this project"}],"confidence":"verified"}
+{"src":"pat:demo-hwid-guard","type":"RELATED_TO","dst":"pat:demo-idempotent-sync","props":{"reason":"both patterns guard sync integrity under retries"},"evidence":[{"src":"demo/docs/design-notes.md","note":"cross-pattern note"}],"confidence":"documented"}
+{"src":"find:demo-rate-limit-bypass","type":"DISCOVERED_IN","dst":"proj:aurora-notes","evidence":[{"src":"demo/reports/rate-limit.md","note":"finding report"}],"confidence":"verified"}

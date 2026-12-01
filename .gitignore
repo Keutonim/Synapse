@@ -1,0 +1,21 @@
+# Local runtime state (passwords, binaries, DB data, logs) - never committed
+runtime/*
+!runtime/*.example
+
+# Inbox campaign material is local until merged
+inbox/*
+!inbox/.gitkeep
+
+# Python
+__pycache__/
+*.py[oc]
+.venv/
+.pytest_cache/
+*.egg-info/
+
+# Logs
+logs/
+*.log
+*.log.prev
+*.err
+*.err.prev
