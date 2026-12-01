@@ -61,6 +61,24 @@ recreated deterministically from canon. The canon itself is append-friendly and 
   system service; the scripts detect it by the port check), then
   `ollama pull embeddinggemma:300m`.
 
+### Docker (alternative provisioning)
+
+`docker-compose.yml` raises SurrealDB + Neo4j + Ollama as loopback-only containers — an
+alternative to provisioning `runtime/surreal` and `runtime/neo4j` by hand:
+
+```
+cp runtime/surreal.pass.example runtime/surreal.pass    # python and ui/server.py still read runtime/*.pass
+cp runtime/neo4j.pass.example   runtime/neo4j.pass
+export SURREAL_PASS=$(cat runtime/surreal.pass)
+export NEO4J_PASSWORD=$(cat runtime/neo4j.pass)
+docker compose up -d
+docker compose exec ollama ollama pull embeddinggemma:300m
+```
+
+Mutually exclusive with `tools/*.sh` on the same host ports — never run both at once.
+Compose keeps its stores in separate dirs (`runtime/*-compose`), so container and native
+data never mix.
+
 ## Quickstart
 
 1. Configure `runtime/` (all of it is gitignored, never committed):

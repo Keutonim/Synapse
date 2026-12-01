@@ -1,0 +1,30 @@
+# OPTIONAL provisioning path (alternative to native runtime/surreal + runtime/neo4j).
+# Mutually exclusive with tools/*.sh on the same host ports — do not run both at once.
+# Loopback-only by design: every host binding is pinned to 127.0.0.1.
+#
+# Before `docker compose up -d`:
+#   cp runtime/surreal.pass.example runtime/surreal.pass   # python/ui still read runtime/*.pass
+#   export SURREAL_PASS=$(cat runtime/surreal.pass)        # container root user password
+#   export NEO4J_PASSWORD=$(cat runtime/neo4j.pass)        # neo4j user password
+#   docker compose up -d
+#   docker compose exec ollama ollama pull embeddinggemma:300m   # CPU mode; small model
+#
+# Tags verified at port time (2026-12): surrealdb/surrealdb:v3.3.5 (latest 3.x),
+# neo4j:2026.07.1-community, ollama/ollama:latest (CPU mode; embeddinggemma:300m is
+# CPU-friendly).
+services:
+  surrealdb:
+    image: surrealdb/surrealdb:${SURREAL_TAG:-v3.3.5}
+    command: start --bind 0.0.0.0:8000 --user root --pass "${SURREAL_PASS:?set SURREAL_PASS}"
+    ports: ["127.0.0.1:8123:8000"]
+    volumes: ["./runtime/data-compose:/data"]   # separate from the native runtime/data dir
+  neo4j:
+    image: neo4j:${NEO4J_TAG:-2026.07.1-community}
+    environment: { NEO4J_AUTH: "neo4j/${NEO4J_PASSWORD:?set NEO4J_PASSWORD}" }
+    ports: ["127.0.0.1:7474:7474", "127.0.0.1:7687:7687"]
+    volumes: ["./runtime/neo4j-compose/data:/data", "./runtime/neo4j-compose/logs:/logs"]
+  ollama:
+    image: ollama/ollama:latest
+    ports: ["127.0.0.1:11434:11434"]
+    volumes: ["ollama:/root/.ollama"]
+volumes: { ollama: {} }
