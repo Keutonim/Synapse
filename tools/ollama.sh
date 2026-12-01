@@ -26,21 +26,24 @@ case "$ACTION" in
     echo "FAILED: port $PORT not answering after 60 s (see runtime/ollama.err.log)"; exit 1
     ;;
   stop)
-    # serve and the tray app are independent processes: killing one leaves the other
-    # alive, so both are stopped (serve first, then the tray app)
-    stopped=0
-    for pat in 'ollama serve' 'ollama app'; do
-      for p in $(pgrep -f "$pat" 2>/dev/null); do
-        [ "$p" = "$$" ] && continue
-        echo "stopping ollama pid=$p"
-        kill -KILL "$p" 2>/dev/null || true
-        stopped=1
-      done
-    done
-    rm -f "$PIDF"
-    release_wait "$PORT" 20 0.5 || true
-    if port_up "$PORT"; then echo "FAILED: port $PORT still occupied after stop"; exit 1; fi
-    if [ "$stopped" = 1 ]; then echo "stopped (port $PORT free)"; else echo "nothing to stop"; fi
+    # PID-FILE AUTHORITY — conservative deviation from strict ps1 parity (recorded):
+    # stop ONLY the detached `ollama serve` we started ourselves (our pid file).
+    # The ps1's Windows tray-app sweep has no Linux equivalent we own: a system
+    # ollama.service or a foreign ollama instance is never touched here — it is left
+    # to its own management (systemd / the user).
+    if pid="$(read_pid "$PIDF")" && pid_alive "$pid"; then
+      echo "stopping ollama pid=$pid"
+      kill -TERM "$pid" 2>/dev/null || true
+      i=0; while pid_alive "$pid" && [ "$i" -lt 5 ]; do sleep 1; i=$((i+1)); done
+      pid_alive "$pid" && kill -KILL "$pid" 2>/dev/null
+      rm -f "$PIDF"
+      release_wait "$PORT" 20 0.5 || true
+      if port_up "$PORT"; then echo "FAILED: port $PORT still occupied after stop"; exit 1; fi
+      echo "stopped (port $PORT free)"
+    else
+      rm -f "$PIDF"   # stale pid file cleanup
+      echo "nothing to stop"
+    fi
     exit 0
     ;;
   status)

@@ -105,7 +105,7 @@ if [ "$MODE" = "headless" ]; then
   modelOk=false
   curl -s --max-time 5 http://127.0.0.1:11434/api/tags | grep -q "\"name\":\"$model" && modelOk=true
   ok=false; { [ "$okS" = true ] && [ "$okN" = true ] && [ "$okO" = true ]; } && ok=true
-  echo "== Result (headless): surreal=$okS neo4j=$okN ollama=$okO model=$modelOk ns=$nsKb =="
+  echo "== Итог (headless): surreal=$okS neo4j=$okN ollama=$okO model=$modelOk ns=$nsKb =="
   emit_headless_json "$ok" "$okS" "$okN" "$okO" "$model" "$modelOk" "$nsKb" "$rebuildOk" \
     "$(port_up 8123 && echo true || echo false)" \
     "$(port_up 7687 && echo true || echo false)" \
@@ -130,7 +130,7 @@ if [ "$NOBROWSER" = 0 ] && [ "$okU" = true ]; then
   fi
 fi
 
-echo "== Total: surreal=$okS neo4j=$okN ollama=$okO ui=$okU =="
+echo "== Итог: surreal=$okS neo4j=$okN ollama=$okO ui=$okU =="
 if [ "$okU" = true ]; then
   echo ""
   echo "  Интерфейс базы знаний: http://127.0.0.1:8321"

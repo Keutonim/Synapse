@@ -22,7 +22,7 @@ case "$ACTION" in
         ) >"$OUTL" 2>"$ERRL" &
     pid=$!
     printf '%s' "$pid" > "$PIDF"
-    wait_port 7687 60 2 || { echo "neo4j did not come up within 120s"; exit 1; }
+    wait_port 7687 60 2 || { echo "timeout; check runtime/neo4j/logs/debug.log and runtime/neo4j.err.log"; exit 1; }
     echo "neo4j CE up: bolt 7687, http 7474"; exit 0
     ;;
   stop)

@@ -45,7 +45,8 @@ from ask import REL_TYPES, clean_query  # noqa: E402
 from mcp.server.fastmcp import FastMCP  # noqa: E402
 
 TABLES = list(LG.TABLE.values())
-STORE_DOWN = {"error": "store_unavailable", "hint": "tools/start-all.ps1 start"}
+STORE_DOWN = {"error": "store_unavailable",
+              "hint": "tools/start-all.ps1 start (Windows) | tools/start-all.sh (Linux)"}
 
 mcp = FastMCP("kb-mcp")
 

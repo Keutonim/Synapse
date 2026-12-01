@@ -206,6 +206,8 @@ Passwords are picked up automatically from `runtime/*.pass` (or via the `SURREAL
 tools: `kb_search`, `kb_node`, `kb_neighbors`, `kb_stats`, `kb_neo`. After installing the loader
 environment (`cd loader && uv sync`), register it in your MCP client, for example:
 
+Windows (`uv sync` puts the venv python at `loader\.venv\Scripts\python.exe`):
+
 ```json
 {
   "mcpServers": {
@@ -217,10 +219,25 @@ environment (`cd loader && uv sync`), register it in your MCP client, for exampl
 }
 ```
 
+Linux/WSL (same venv, POSIX layout `loader/.venv/bin/python`; use the real absolute path
+of your clone):
+
+```json
+{
+  "mcpServers": {
+    "kb": {
+      "command": "/path/to/Synapse/loader/.venv/bin/python",
+      "args": ["/path/to/Synapse/loader/kb_mcp.py"]
+    }
+  }
+}
+```
+
 No env block is needed: pass files are read at request time and endpoints default to loopback.
 If a store is down, every tool answers `{"error": "store_unavailable",
-"hint": "tools/start-all.ps1 start"}`: raise the stack with that command (or `-Headless`) and retry —
-on Linux the same hint applies to `tools/start-all.sh start` (or `--headless`).
+"hint": "tools/start-all.ps1 start (Windows) | tools/start-all.sh (Linux)"}`: raise the stack —
+`powershell -NoProfile -ExecutionPolicy Bypass -File tools\start-all.ps1` on Windows or
+`tools/start-all.sh` on Linux (add `-Headless` / `--headless` for agent mode) — and retry.
 
 An anonymized operational skill for agents ships in `skills/graph/SKILL.md` (Russian, matching
 the UI language).
