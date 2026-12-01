@@ -1,5 +1,7 @@
 # Synapse
-
+<p align="center">
+  <img src="Synapse.png" alt="Synapse — Your personal graph knowledge base for AI agents" width="100%">
+</p>
 A local-first knowledge graph that runs entirely on your machine: plain JSONL files are the
 source of truth, and two derived stores (SurrealDB and Neo4j) are rebuilt from them in seconds.
 Search is hybrid: morphological Russian and English BM25 plus 768-dimensional vector search
