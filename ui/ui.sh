@@ -33,7 +33,7 @@ case "$ACTION" in
     else
       echo "neither loader/.venv/bin/python nor uv found (see README, Linux requirements)"; exit 1
     fi
-    for i in $(seq 1 15); do
+    for _ in $(seq 1 15); do
       sleep 1
       if port_up "$PORT"; then
         # Record the pid that actually owns the port (falls back to the launched pid for

@@ -19,7 +19,7 @@ case "$ACTION" in
     else
       echo "ollama not found (PATH; install per README, Linux requirements)"; exit 1
     fi
-    for i in $(seq 1 60); do
+    for _ in $(seq 1 60); do
       sleep 1
       if port_up "$PORT"; then echo "ollama up: http://127.0.0.1:$PORT"; exit 0; fi
     done

@@ -88,8 +88,11 @@ if [ "$okS" = true ]; then
     echo "  [ok] SurrealDB ns kb: данные на месте"
   elif [ "$okN" = true ] && [ "$okO" = true ]; then
     echo "  [!] SurrealDB ns kb пуста — автопересборка loader/rebuild_all.py"
-    ( cd "$ROOT/loader" && uv run python rebuild_all.py )
-    if [ $? -eq 0 ]; then rebuildOk="true"; nsKb="rebuilt"; else rebuildOk="false"; nsKb="empty_after_rebuild"; fi
+    if ( cd "$ROOT/loader" && uv run python rebuild_all.py ); then
+      rebuildOk="true"; nsKb="rebuilt"
+    else
+      rebuildOk="false"; nsKb="empty_after_rebuild"
+    fi
   else
     echo "  [!] SurrealDB ns kb пуста, но Neo4j/Ollama не подняты — пересборка отложена"
   fi

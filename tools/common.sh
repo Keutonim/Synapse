@@ -3,6 +3,7 @@
 # Mirrors the pid-file / port-wait mechanics of the Windows ps1 tools (see tools/*.ps1).
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck disable=SC2034  # RUNTIME is consumed by the sourcing service scripts
 RUNTIME="$ROOT/runtime"
 
 # port_up <port> -> exit 0 when 127.0.0.1:<port> accepts a TCP connection
