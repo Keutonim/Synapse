@@ -66,11 +66,10 @@ case "$ACTION" in
     # so Kill is the only option. Hard-kill once desynced the surrealkv store —
     # mitigations: (1) wait for process exit + port release below, (2) start-all
     # auto-rebuilds ns kb from canon if it comes up empty. SIGKILL only, never SIGTERM.
-    killed=0
     if pid="$(read_pid "$PIDF")"; then
       if pid_alive "$pid"; then
         kill -KILL "$pid" 2>/dev/null || true
-        echo "stopped pid=$pid"; killed=1
+        echo "stopped pid=$pid"
       fi
       rm -f "$PIDF"
     else
@@ -82,7 +81,7 @@ case "$ACTION" in
     for p in $(pgrep -f "surrealkv://.*$DATA" 2>/dev/null); do
       [ "$p" = "$$" ] && continue
       kill -KILL "$p" 2>/dev/null || true
-      echo "stopped pid=$p (found by cmdline)"; killed=1
+      echo "stopped pid=$p (found by cmdline)"
     done
     # wait until the port is actually released so a following start can't race the old process
     release_wait "$PORT" 20 0.5 && exit 0
