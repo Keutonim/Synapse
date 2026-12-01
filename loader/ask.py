@@ -159,7 +159,7 @@ def cmd_neo(cypher: str):
     import os
     import re
     from neo4j import GraphDatabase
-    pw = open(Path(__file__).resolve().parent.parent / "runtime" / "neo4j.pass").read().strip()
+    pw = os.environ.get("NEO4J_PASS") or (Path(__file__).resolve().parent.parent / "runtime" / "neo4j.pass").read_text(encoding="utf-8").strip()
     drv = GraphDatabase.driver(os.environ.get("NEO4J_URI", "bolt://127.0.0.1:7687"),
                                auth=("neo4j", pw))
     # word-boundary match on the query with string literals removed: blocks formatted
