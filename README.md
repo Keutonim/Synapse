@@ -246,7 +246,8 @@ If a store is down, every tool answers `{"error": "store_unavailable",
 `skills/graph/SKILL.md` is an operating runbook for AI agents: how to bring the stack up and
 down, search recipes for `ask.py` and the MCP tools, the data ingestion path, and the taboos
 (read-only stores, no secrets in the graph). To hook it into a ZCode-compatible agent, copy it
-to `~/.agents/skills/graph/SKILL.md`; any other agent can consume the same file as context.
+to `~/.agents/skills/graph/SKILL.md` (the runbook's commands use `<repo-root>` for the clone
+path; substitute your clone location); any other agent can consume the same file as context.
 
 ## Adding your data
 

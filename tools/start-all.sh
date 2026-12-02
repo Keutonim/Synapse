@@ -153,7 +153,7 @@ echo "  status  show services and ports"
 echo "  Ctrl+C  same as stop"
 echo "  Closing the window with the X leaves the services running in the background."
 while true; do
-  printf 'stop|q stops the stack; status shows status > '
+  printf 'stop|q stops the stack; status prints service and port status > '
   IFS= read -r line || { stop_stack; exit 0; }
   line="$(printf '%s' "$line" | tr '[:upper:]' '[:lower:]')"
   case "$line" in

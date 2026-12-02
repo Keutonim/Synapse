@@ -173,7 +173,7 @@ kb_neo        {"cypher": "MATCH (a)-[r:SOLVES]->(b) RETURN a.id AS src, b.id AS 
 ### 3.4 RU search specifics (critical for the found/not-found verdict)
 
 - BM25 is morphological (RU+EN): regular word forms match through stemming.
-- Hard forms (the "zayavka" word class) can miss the BM25 leg; the CONTAINS fallback fires then.
+- Hard forms (the "zayavka" word class, Russian for "request/application order") can miss the BM25 leg; the CONTAINS fallback fires then.
   In `kb_search` you see it in the `contains_used` flag, in `/api/search` in `contains_fallback`.
 - Consumer contract (verified 2026-10-28): treat results as relevant ONLY with the fallback off
   (ft > 0); a meaningless query returns a list of fallback rows with `ft=0.0`.
