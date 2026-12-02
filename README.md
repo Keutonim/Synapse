@@ -241,8 +241,13 @@ If a store is down, every tool answers `{"error": "store_unavailable",
 `powershell -NoProfile -ExecutionPolicy Bypass -File tools\start-all.ps1` on Windows or
 `tools/start-all.sh` on Linux (add `-Headless` / `--headless` for agent mode) — and retry.
 
-An anonymized operational skill for agents ships in `skills/graph/SKILL.md` (Russian, matching
-the UI language).
+## Agent skill
+
+`skills/graph/SKILL.md` is an operating runbook for AI agents: how to bring the stack up and
+down, search recipes for `ask.py` and the MCP tools, the data ingestion path, and the taboos
+(read-only stores, no secrets in the graph). To hook it into a ZCode-compatible agent, copy it
+to `~/.agents/skills/graph/SKILL.md` (the runbook's commands use `<repo-root>` for the clone
+path; substitute your clone location); any other agent can consume the same file as context.
 
 ## Adding your data
 

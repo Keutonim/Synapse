@@ -1,231 +1,240 @@
 ---
 name: graph
-description: Работа с базой знаний Synapse — подъём и остановка стека (SurrealDB, Neo4j, Ollama, UI), поиск по графу (ask.py, kb-mcp коннектор, JSON-API), корректное внесение данных (inbox → merge_inbox → rebuild_all), схема онтологии и табу. Применять при ЛЮБОМ взаимодействии с базой знаний — поиск узлов/паттернов/находок, чтение evidence, добавление новых знаний, пересборка индексов, использование kb-mcp инструментов.
+description: Working with the Synapse knowledge base: bringing the stack up and down (SurrealDB, Neo4j, Ollama, UI), graph search (ask.py, the kb-mcp connector, the JSON API), correct data ingestion (inbox → merge_inbox → rebuild_all), the ontology schema and the taboos. Apply on ANY interaction with the knowledge base: searching for nodes/patterns/findings, reading evidence, adding new knowledge, rebuilding indexes, using the kb-mcp tools.
 ---
 
-# graph — операционный скилл базы знаний Synapse
+# graph: operational skill for the Synapse knowledge base
 
-## 1. Что это
+## 1. What this is
 
-Synapse — локальная (персональная или командная) база знаний: прод-паттерны, решения, находки
-и разборы. Данные с доказательствами (evidence-пути) — доверяй им, а не своей памяти.
+Synapse is a local (personal or team) knowledge base: production patterns, decisions, findings and
+write-ups. When data comes with evidence (evidence paths), trust the data, not your memory.
 
-**Канон (источник истины, git-версионируемый):**
-- `graph/nodes/*.jsonl`, `graph/edges/*.jsonl` — узлы и рёбра графа;
-- `dossiers/**/*.md` — опциональные досье (полные разборы), на них могут ссылаться
-  evidence-пути канона.
+**Canonical layer (source of truth, versioned in git):**
+- `graph/nodes/*.jsonl`, `graph/edges/*.jsonl` are the graph nodes and edges;
+- `dossiers/**/*.md` are optional dossiers (full write-ups); canonical evidence paths may point at them.
 
-**Производные индексы** (никогда не правятся руками, пересобираются за секунды из канона):
+**Derived indexes** (never edited by hand, rebuilt from the canonical layer in seconds):
 
-| Служба | Порт | Роль |
+| Service | Port | Role |
 |---|---|---|
-| SurrealDB | 8123 | основной «спроси что угодно»: морфологический RU+EN BM25 + семантический kNN (Ollama `embeddinggemma:300m`, 768d), SurrealQL |
-| Neo4j CE | 7687 bolt / 7474 http | структурные обходы: соседи, SOLVES-цепочки, DEPLOYED_ON-карты, cycles; полный Cypher, для агентов — read-only |
-| Ollama | 11434 | эмбеддинги `embeddinggemma:300m` (768d) для векторной ноги поиска |
-| UI-сервер | 8321 | веб-интерфейс для человека + read-only JSON-API |
-| kb-mcp | — (stdio) | read-only MCP-коннектор для агентов: пять инструментов `kb_*` (см. §5) |
+| SurrealDB | 8123 | the main "ask anything" index: morphological RU+EN BM25 + semantic kNN (Ollama `embeddinggemma:300m`, 768d), SurrealQL |
+| Neo4j CE | 7687 bolt / 7474 http | structural traversals: neighbors, SOLVES chains, DEPLOYED_ON maps, cycles; full Cypher, read-only for agents |
+| Ollama | 11434 | `embeddinggemma:300m` (768d) embeddings for the vector leg of search |
+| UI server | 8321 | web interface for the human + read-only JSON API |
+| kb-mcp | (stdio) | read-only MCP connector for agents: five `kb_*` tools (see §5) |
 
-Все службы слушают только 127.0.0.1. Схема графа — `ONTOLOGY.md`, решения по стеку —
+All services listen on 127.0.0.1 only. The graph schema lives in `ONTOLOGY.md`, the stack decisions in
 `ADR-001-stack.md`.
 
-Роль сплита (ADR-001): **Surreal** — морфологический RU/EN BM25 + kNN; **Neo4j** — обходы/структурные
-запросы (агентам через `ask.py neo` или `kb_neo`, read-only). Оба — производные от канона.
+Split roles (ADR-001): **Surreal** is morphological RU/EN BM25 + kNN; **Neo4j** is traversals and
+structural queries (for agents through `ask.py neo` or `kb_neo`, read-only). Both are derived from the
+canonical layer.
 
-## 2. Запуск и остановка
+## 2. Starting and stopping
 
-### Запуск — весь стек одной командой (из любого каталога)
+### Start: the whole stack in one command (from any directory)
 
 ```
 powershell -NoProfile -ExecutionPolicy Bypass -File "<repo-root>\tools\start-all.ps1"
 ```
 
-- Скрипт идемпотентен (уже поднятое помечает `[skip]`); поднимает SurrealDB → Neo4j (до 2 минут) → Ollama → UI
-  и открывает окно интерфейса. Если SurrealDB потеряла namespace `kb` — автоматически пересобирает её из канона.
-- У агентов stdin перенаправлен — скрипт отрабатывает и завершается сам, ничего не останавливая.
-- При интерактивном запуске (ярлык/живой терминал) консоль становится панелью управления: `stop` — остановить
-  весь стек и выгрузить из памяти; `status` — службы и порты; Ctrl+C — то же, что `stop`. Закрытие окна
-  крестиком службы НЕ останавливает — они продолжают работать в фоне (агенты продолжают обращаться к базе).
-- Косметика: русский текст в выводе ps1-скриптов под Git Bash может отображаться как `?` — коды выхода и
-  статусы при этом корректны.
+- The script is idempotent (anything already up is marked `[skip]`); it brings up SurrealDB → Neo4j
+  (up to 2 minutes) → Ollama → UI and opens the interface window. If SurrealDB lost the `kb` namespace,
+  it rebuilds the namespace from the canonical layer automatically.
+- For agents, stdin is redirected: the script runs to completion and exits on its own, stopping nothing.
+- Launched interactively (shortcut or live terminal), the console becomes a control panel: `stop` stops
+  the whole stack and unloads it from memory; `status` shows services and ports; Ctrl+C means the same
+  as `stop`. Closing the window with the X does NOT stop the services: they keep running in the
+  background (agents keep hitting the database).
+- Cosmetic: Russian text in ps1 script output under Git Bash may render as `?`; exit codes and
+  statuses are still correct.
 
-По компонентам (точечно, из `<repo-root>`):
+Per component (targeted, from `<repo-root>`):
 
 ```
 powershell -File tools\surreal.ps1 start
-powershell -File tools\neo4j.ps1 start        # нужен JDK 21 в C:\Program Files\Eclipse Adoptium
+powershell -File tools\neo4j.ps1 start        # needs JDK 21 in C:\Program Files\Eclipse Adoptium
 powershell -File ui\ui.ps1 start
-powershell -File tools\ollama.ps1 start       # редко нужен: tray-приложение Ollama само держит serve :11434
+powershell -File tools\ollama.ps1 start       # rarely needed: the Ollama tray app keeps serve :11434 up itself
 ```
 
-**Linux/WSL:** те же команды через bash-скрипты: `tools/start-all.sh [--headless|--agent]`,
+**Linux/WSL:** the same commands via bash scripts: `tools/start-all.sh [--headless|--agent]`,
 `tools/stop-all.sh`, `tools/surreal.sh|neo4j.sh|ollama.sh start|stop|status`, `ui/ui.sh`;
-контракты (включая headless-JSON и коды выходов) идентичны ps1.
+the contracts (including the headless JSON and the exit codes) are identical to the ps1 versions.
 
-**Готовность стека:** порты 8123/7687/7474/11434/8321 слушаются; `ollama list` содержит
-`embeddinggemma:300m`; `GET http://127.0.0.1:8321/api/stats` возвращает ненулевые счётчики.
-Актуальные количества узлов/рёбер НЕ запоминать и не хардкодить — проверяй через `kb_stats` / `ask.py stats`.
+**Stack readiness:** ports 8123/7687/7474/11434/8321 are listening; `ollama list` contains
+`embeddinggemma:300m`; `GET http://127.0.0.1:8321/api/stats` returns non-zero counters.
+Do NOT memorize or hardcode the current node/edge counts; check them via `kb_stats` / `ask.py stats`.
 
-### Запуск для агентов (headless / agent mode)
+### Start for agents (headless / agent mode)
 
 ```
 powershell -NoProfile -ExecutionPolicy Bypass -File "<repo-root>\tools\start-all.ps1" -Headless
 ```
 
-Алиас: `-Agent`. Поднимает только SurrealDB + Neo4j + Ollama (с автопересборкой при пустом `kb` — теперь
-после подъёма всех трёх зависимостей); UI-сервер, браузер и интерактивная консоль НЕ стартуют.
-Последняя строка stdout — машиночитаемый JSON (пример реального запуска 2026-12-01):
+Alias: `-Agent`. Brings up only SurrealDB + Neo4j + Ollama (with auto-rebuild when `kb` is empty, now
+after all three dependencies are up); the UI server, the browser and the interactive console do NOT
+start. The last stdout line is machine-readable JSON (a real run from 2026-12-01):
 
 ```json
 {"mode":"headless","ok":true,"surreal":true,"neo4j":true,"ollama":true,"model":"embeddinggemma:300m","model_available":true,"ns_kb":"populated","rebuild_ok":null,"ports":{"8123":true,"7687":true,"7474":true,"11434":true},"ts":"2026-12-01T23:23:12"}
 ```
 
-- Код выхода: `0` при `ok:true`, `1` — если хоть одна из трёх служб не поднялась. Стек после запуска
-  остаётся работать (это и есть цель): агент сразу работает через `kb_*` / `ask.py`.
-- Поля: `ns_kb` = `populated` | `rebuilt` | `empty_after_rebuild`; `rebuild_ok` = `null` (пересборка не
-  нужна) | `true` | `false`; `ports` — фактическая достижимость четырёх сервисных портов.
-- Проверка готовности: MCP `kb_stats()` (`health: {surreal: ok, neo4j: ok}`) или
-  `uv run python ask.py stats` (из `loader/`).
-- Остановка после headless-запуска: `powershell -File ui\ui.ps1 stop` — без запущенного UI печатает
-  `nothing to stop`, exit 0 (толерантно); затем постатейно `tools\neo4j.ps1 stop`, `tools\surreal.ps1 stop`
-  (Ollama обычно остаётся tray-приложению).
-- Сценарий агента: поднять стек `-Headless` → `kb_stats` → `kb_search`/`kb_node`/`kb_neighbors`/`kb_neo`
-  (или эквиваленты `ask.py`).
+- Exit code: `0` on `ok:true`, `1` if any of the three services failed to come up. After startup the
+  stack keeps running (that is the point): the agent works right away through `kb_*` / `ask.py`.
+- Fields: `ns_kb` = `populated` | `rebuilt` | `empty_after_rebuild`; `rebuild_ok` = `null` (no rebuild
+  needed) | `true` | `false`; `ports` is the actual reachability of the four service ports.
+- Readiness check: MCP `kb_stats()` (`health: {surreal: ok, neo4j: ok}`) or
+  `uv run python ask.py stats` (from `loader/`).
+- Stopping after a headless start: `powershell -File ui\ui.ps1 stop` prints `nothing to stop` with
+  exit 0 (tolerant) when no UI is running; then stop per component: `tools\neo4j.ps1 stop`,
+  `tools\surreal.ps1 stop` (Ollama usually stays with the tray app).
+- Agent scenario: bring the stack up with `-Headless` → `kb_stats` →
+  `kb_search`/`kb_node`/`kb_neighbors`/`kb_neo` (or the `ask.py` equivalents).
 
-### Остановка
+### Stopping
 
-- В консоли запущенного `start-all.ps1`: `stop` (или Ctrl+C) — остановит весь стек в порядке
-  UI → Neo4j → SurrealDB → Ollama. Крестик стек НЕ останавливает.
-- По компонентам, из `<repo-root>`:
+- In the console of a running `start-all.ps1`: `stop` (or Ctrl+C) stops the whole stack in the order
+  UI → Neo4j → SurrealDB → Ollama. The window X does NOT stop the stack.
+- Per component, from `<repo-root>`:
 
 ```
 powershell -File ui\ui.ps1 stop
 powershell -File tools\neo4j.ps1 stop
 powershell -File tools\surreal.ps1 stop
-powershell -File tools\ollama.ps1 stop        # гасит и serve, и tray-приложение Ollama
+powershell -File tools\ollama.ps1 stop        # stops both the serve process and the Ollama tray app
 ```
 
-- Повторный `stop` по уже остановленной службе печатает безобидное информационное сообщение (не ошибка).
-- Neo4j останавливается жёстким завершением JVM — следующий холодный старт ~9 с, это норма, данные целы.
-- Tray Ollama стоит в автозапуске Windows: при следующем входе в систему поднимется снова; поднять в текущем
-  сеансе — `tools\ollama.ps1 start`.
+- A repeated `stop` on an already stopped service prints a harmless informational message (not an error).
+- Neo4j is stopped by killing the JVM hard: the next cold start takes ~9 s, which is normal, and the
+  data is intact.
+- The Ollama tray app sits in Windows autostart: it comes back on the next login; to raise it in the
+  current session, run `tools\ollama.ps1 start`.
 
-**Пароли:** `runtime/surreal.pass`, `runtime/neo4j.pass` — читать в рантайме при необходимости,
-НИКОГДА не печатать в выводы/логи/отчёты.
+**Passwords:** `runtime/surreal.pass`, `runtime/neo4j.pass`: read them at runtime when needed,
+NEVER print them into outputs/logs/reports.
 
-## 3. Поиск данных
+## 3. Searching data
 
-### 3.1 CLI `loader/ask.py` (пароль Surreal подхватывается из `runtime/surreal.pass` сам, env не нужен)
+### 3.1 CLI `loader/ask.py` (the Surreal password is picked up from `runtime/surreal.pass` on its own, no env needed)
 
 ```
 cd <repo-root>\loader
-powershell -NoProfile -ExecutionPolicy Bypass -File ..\tools\start-all.ps1 -Headless   # стек не поднят? поднять без UI/браузера (exit 0/1, JSON-итог)
-uv run python ask.py search "заявка"               # гибрид BM25+вектор, топ-12 с id
+powershell -NoProfile -ExecutionPolicy Bypass -File ..\tools\start-all.ps1 -Headless   # stack not up? bring it up without UI/browser (exit 0/1, JSON summary)
+uv run python ask.py search "request"               # hybrid BM25+vector, top-12 with ids
 uv run python ask.py node pat:demo-hwid-guard
-uv run python ask.py neighbors proj:aurora-notes   # все рёбра ин/аут через все типы
+uv run python ask.py neighbors proj:aurora-notes   # all edges, in and out, across all types
 uv run python ask.py stats
-uv run python ask.py sql "SELECT * FROM pattern WHERE search_txt @@ 'привязка'"   # сырой SurrealQL
+uv run python ask.py sql "SELECT * FROM pattern WHERE search_txt @@ 'binding'"   # raw SurrealQL
 uv run python ask.py neo "MATCH (a)-[r:SOLVES]->(b) RETURN a.id AS src, b.id AS dst ORDER BY src, dst LIMIT 10"   # read-only Cypher
 ```
 
-- `neo` — только чтение: мутационные слова инструмент запрещает (блок-лист с нормализацией регистра/пробелов).
-- Прямой полнотекстовый поиск по узлам: Surreal `SELECT * FROM pattern WHERE search_txt @@ '<текст>'` /
-  Neo4j `CALL db.index.fulltext.queryNodes('pattern_ftx','<текст>') YIELD node,score ...`.
+- `neo` is read-only: the tool forbids mutation words (a block list with case/whitespace normalization).
+- Direct full-text search over nodes: Surreal `SELECT * FROM pattern WHERE search_txt @@ '<text>'` /
+  Neo4j `CALL db.index.fulltext.queryNodes('pattern_ftx','<text>') YIELD node,score ...`.
 
-### 3.2 kb-mcp (MCP-инструменты `kb_*`, read-only)
+### 3.2 kb-mcp (MCP tools `kb_*`, read-only)
 
-| Инструмент | Контракт |
+| Tool | Contract |
 |---|---|
-| `kb_search(text, limit=12)` | гибрид BM25+вектор; при 0 попаданий BM25 — CONTAINS-fallback; возвращает `{results:[{id,label,name,score,snippet}], contains_used, warnings}` |
-| `kb_node(id)` | полная запись узла (без embedding): key/labels/props/evidence[]/confidence; ошибки `not_found` / `invalid_id` |
-| `kb_neighbors(id)` | `{id, out:{type:[ids]}, in:{type:[ids]}}` — направления классифицируются на сервере |
-| `kb_stats()` | `{labels, confidence, edge_types, health:{surreal,neo4j}}` из живых сторов |
-| `kb_neo(cypher)` | read-only guard + выполнение; `{rows}` или `{error: read_only / store_unavailable / query_error}` |
+| `kb_search(text, limit=12)` | hybrid BM25+vector; CONTAINS fallback when BM25 finds 0 hits; returns `{results:[{id,label,name,score,snippet}], contains_used, warnings}` |
+| `kb_node(id)` | full node record (no embedding): key/labels/props/evidence[]/confidence; errors `not_found` / `invalid_id` |
+| `kb_neighbors(id)` | `{id, out:{type:[ids]}, in:{type:[ids]}}`; directions are classified on the server |
+| `kb_stats()` | `{labels, confidence, edge_types, health:{surreal,neo4j}}` from the live stores |
+| `kb_neo(cypher)` | read-only guard + execution; `{rows}` or `{error: read_only / store_unavailable / query_error}` |
 
-Примеры вызовов (по одному на инструмент):
+Call examples (one per tool):
 
 ```
-kb_search     {"text": "привязка лицензии", "limit": 5}
+kb_search     {"text": "license binding", "limit": 5}
 kb_node       {"id": "pat:demo-hwid-guard"}
 kb_neighbors  {"id": "proj:aurora-notes"}
 kb_stats      {}
 kb_neo        {"cypher": "MATCH (a)-[r:SOLVES]->(b) RETURN a.id AS src, b.id AS dst ORDER BY src, dst LIMIT 10"}
 ```
 
-- Свежесть: кэша нет — после rebuild данные видны без перезапуска сессии.
-- `kb_sql` НЕ реализован (raw SurrealQL доступен через `ask.py sql`). При недоступности стора:
-  `{"error":"store_unavailable", "hint":"tools/start-all.ps1 start"}` — подними стек (§2) и повтори запрос.
+- Freshness: there is no cache: after a rebuild the data is visible without a session restart.
+- `kb_sql` is NOT implemented (raw SurrealQL is available through `ask.py sql`). When a store is
+  unavailable: `{"error":"store_unavailable", "hint":"tools/start-all.ps1 start"}`: bring the stack
+  up (§2) and repeat the query.
 
-### 3.3 Что выбрать
+### 3.3 Which one to pick
 
-- **kb-mcp** (если зарегистрирован в конфиге MCP-клиента, §5) — дефолт для агента: структурный
-  JSON-контракт, гарантированный read-only guard, не нужны shell/uv/каталог `loader`.
-- **ask.py** — универсальный путь из шелла; обязателен, когда нужен `sql` (SurrealQL — в MCP отсутствует)
-  или MCP ещё не зарегистрирован.
-- **JSON-API UI** — read-only HTTP без паролей, из любого HTTP-клиента:
-  `GET http://127.0.0.1:8321/api/search?q=привязка` (топ-15),
-  `/api/node?id=proj:aurora-notes`, `/api/neighbors?id=proj:aurora-notes&depth=1` (depth 1..2), `/api/graph`, `/api/stats`.
+- **kb-mcp** (if registered in the MCP client config, §5) is the default for agents: a structured JSON
+  contract, a guaranteed read-only guard, no need for shell/uv or the `loader` directory.
+- **ask.py** is the universal path from a shell; it is required when you need `sql` (SurrealQL is
+  absent from MCP) or MCP is not registered yet.
+- **The UI JSON API** is read-only HTTP without passwords, from any HTTP client:
+  `GET http://127.0.0.1:8321/api/search?q=binding` (top-15),
+  `/api/node?id=proj:aurora-notes`, `/api/neighbors?id=proj:aurora-notes&depth=1` (depth 1..2),
+  `/api/graph`, `/api/stats`.
 
-### 3.4 Особенности RU-поиска (критично для вердикта «найдено/не найдено»)
+### 3.4 RU search specifics (critical for the found/not-found verdict)
 
-- BM25 морфологический (RU+EN): обычные словоформы матчатся через стемминг.
-- Жёсткие формы (класс «заявка») могут не попасть в BM25-ногу — тогда срабатывает CONTAINS-fallback;
-  в `kb_search` это видно по флагу `contains_used`, в `/api/search` по `contains_fallback`.
-- Контракт потребителя (проверено 2026-10-28): результаты считать релевантными ТОЛЬКО при выключенном
-  fallback (ft > 0); бессмысленный запрос возвращает список fallback-строк с `ft=0.0`.
-  «Нашлись строки» ≠ «найдено».
-- `neighbors` возвращает и входящие, и исходящие рёбра (в `kb_neighbors` — раздельно out/in по типам).
+- BM25 is morphological (RU+EN): regular word forms match through stemming.
+- Hard forms (the "zayavka" word class, Russian for "request/application order") can miss the BM25 leg; the CONTAINS fallback fires then.
+  In `kb_search` you see it in the `contains_used` flag, in `/api/search` in `contains_fallback`.
+- Consumer contract (verified 2026-10-28): treat results as relevant ONLY with the fallback off
+  (ft > 0); a meaningless query returns a list of fallback rows with `ft=0.0`.
+  "Rows matched" ≠ "found".
+- `neighbors` returns both incoming and outgoing edges (in `kb_neighbors` they are split out/in by type).
 
-## 4. Корректное внесение данных
+## 4. Correct data ingestion
 
-**Единственный разрешённый для агентов путь:**
+**The only path allowed for agents:**
 
-1. Collector output → `inbox/<name>/graph/` — файлы `nodes.jsonl` и `edges.jsonl` по схеме `ONTOLOGY.md`.
-2. Из корня `<repo-root>`: `loader\.venv\Scripts\python.exe tools\merge_inbox.py`
-   (инкрементный merge в канон; канон не затирается, резервная копия — в `runtime\merge-backup\`,
-   отчёт — `graph/MERGE-REPORT.md`).
-3. Контроль валидатора: `loader\.venv\Scripts\python.exe loader\validate.py` → `problems=0`.
-   Валидатор — обязательный гейт: блокирует дубли id, ссылки в никуда, секрет-подобные строки.
-4. Пересборка сторов — из каталога `loader`: `.venv\Scripts\python.exe rebuild_all.py [--skip-embed]`
-   (полный конвейер: merge inbox → validate → surreal → embed → neo4j; требует поднятых Surreal+Neo4j).
-   Флаг `--skip-embed` — когда эмбеддинги Ollama трогать нельзя (например, параллельная загрузка):
-   новые узлы останутся без векторов, полнотекстовый поиск не затрагивается.
-5. Проверка извлекаемости: `kb_stats` / `ask.py stats` / `GET /api/stats` — счётчики выросли;
-   `kb_node("<новый id>")` возвращает узел с evidence.
+1. Collector output → `inbox/<name>/graph/`: files `nodes.jsonl` and `edges.jsonl` following the
+   `ONTOLOGY.md` schema.
+2. From the root `<repo-root>`: `loader\.venv\Scripts\python.exe tools\merge_inbox.py`
+   (an incremental merge into the canonical layer; the canonical layer is never overwritten, the backup
+   goes to `runtime\merge-backup\`, the report to `graph/MERGE-REPORT.md`).
+3. Validator check: `loader\.venv\Scripts\python.exe loader\validate.py` → `problems=0`.
+   The validator is a mandatory gate: it blocks duplicate ids, dangling references and secret-like strings.
+4. Store rebuild, from the `loader` directory: `.venv\Scripts\python.exe rebuild_all.py [--skip-embed]`
+   (the full pipeline: merge inbox → validate → surreal → embed → neo4j; requires Surreal and Neo4j up).
+   The `--skip-embed` flag is for when the Ollama embeddings must not be touched (for example, a parallel
+   ingest): new nodes stay without vectors, full-text search is unaffected.
+5. Retrievability check: `kb_stats` / `ask.py stats` / `GET /api/stats`, the counters grew;
+   `kb_node("<new id>")` returns the node with evidence.
 
-**Дефекты инструмента (не наступать):**
+**Tool defects (do not step on these):**
 
-- `tools/merge_inbox.py` и `loader/rebuild_all.py` НЕ разбирают аргументы командной строки: вызов с
-  `--help` НЕОБРАТИМО исполняет слияние всех pending инбоксов с каноном. Этим скриптам флаги не передавать
-  (кроме документированного `--skip-embed` у `rebuild_all.py`).
-- Системный python не содержит драйвера `neo4j` и рвёт пересборку на шаге `load_neo4j` — использовать
-  ТОЛЬКО `loader\.venv\Scripts\python.exe` (или `uv run python` из каталога `loader`).
-- Merge забирает СРАЗУ ВСЕ pending инбоксы (итерирует `inbox/*/graph/*.jsonl`) — счётчик канона растёт
-  сильнее вклада одной загрузки; это норма. Слияние идемпотентно, канон не уменьшается.
+- `tools/merge_inbox.py` and `loader/rebuild_all.py` do NOT parse command line arguments: a call with
+  `--help` IRREVERSIBLY executes the merge of all pending inboxes into the canonical layer. Pass no
+  flags to these scripts (except the documented `--skip-embed` of `rebuild_all.py`).
+- System python has no `neo4j` driver and breaks the rebuild at the `load_neo4j` step: use ONLY
+  `loader\.venv\Scripts\python.exe` (or `uv run python` from the `loader` directory).
+- The merge takes ALL pending inboxes at once (it iterates `inbox/*/graph/*.jsonl`), so the canonical
+  counter grows beyond one ingest's contribution; that is normal. The merge is idempotent, the
+  canonical layer never shrinks.
 
-**Схема записи (ONTOLOGY.md + `loader/validate.py`):**
+**Record schema (ONTOLOGY.md + `loader/validate.py`):**
 
-- `id` — snake_case с kind-префиксом из набора `proj|srv|comp|tech|pat|dos|find|asset|rb|domain`
-  (примеры: `proj:demo-app`, `pat:demo-hwid-guard`, `find:demo-finding-1`, `comp:demo-app/license-server`).
-- Label узла — один из 9: `Project, Server, Component, Tech, Pattern, Dossier, Finding, Asset, Runbook`
-  (ключевые свойства каждого — таблица в ONTOLOGY.md).
-- Тип ребра — один из 12: `HAS_COMPONENT, USES, DEPLOYED_ON, IMPLEMENTED_BY, DOCUMENTED_IN, DISCOVERED_IN,
+- `id` is snake_case with a kind prefix from the set
+  `proj|srv|comp|tech|pat|dos|find|asset|rb|domain`
+  (examples: `proj:demo-app`, `pat:demo-hwid-guard`, `find:demo-finding-1`, `comp:demo-app/license-server`).
+- A node label is one of 9: `Project, Server, Component, Tech, Pattern, Dossier, Finding, Asset, Runbook`
+  (the key properties of each are in a table in ONTOLOGY.md).
+- An edge type is one of 12: `HAS_COMPONENT, USES, DEPLOYED_ON, IMPLEMENTED_BY, DOCUMENTED_IN, DISCOVERED_IN,
   SOLVES, PROTECTED_BY, DEPENDS_ON, RELATED_TO, SUPERSEDES, PART_OF`.
-- `evidence: [{src, note}]` ОБЯЗАТЕЛЕН при confidence `verified`/`documented` (`src` — путь к файлу проекта
-  или сервера, опционально секция/строка). Нет доказательства — нет узла. Для `inferred` evidence не требуется.
-- `confidence`: `verified` (собрано из кода/документов проекта напрямую) | `documented` (из документации
-  проекта) | `inferred` (выведено, требует проверки).
-- Секреты в граф не заносятся НИКОГДА — валидатор сканирует deny-list + эвристики, любое совпадение = FAIL.
-- Досье: файл в `dossiers/<область>/`, затем узел `dos:<id>` + рёбра `PART_OF` / `DOCUMENTED_IN`.
-- Правка канон-файлов руками — осознанное исключение; стандартный путь — inbox → merge → validate →
-  rebuild. Спорные случаи — обсуждать с сопровождающим репозитория.
+- `evidence: [{src, note}]` is REQUIRED at confidence `verified`/`documented` (`src` is a path to a
+  project or server file, optionally with a section/line). No evidence, no node. `inferred` needs no
+  evidence.
+- `confidence`: `verified` (collected straight from project code/documents) | `documented` (from
+  project documentation) | `inferred` (derived, needs verification).
+- Secrets NEVER go into the graph: the validator scans a deny list plus heuristics, any hit = FAIL.
+- Dossiers: a file in `dossiers/<area>/`, then a `dos:<id>` node + `PART_OF` / `DOCUMENTED_IN` edges.
+- Hand-editing canonical files is a deliberate exception; the standard path is inbox → merge → validate
+  → rebuild. Discuss disputed cases with the repository maintainer.
 
-## 5. kb-mcp коннектор
+## 5. The kb-mcp connector
 
-- **Что это:** `loader/kb_mcp.py` — read-only MCP-сервер поверх FastMCP (stdio, pin `mcp>=1.30.0,<2`),
-  оборачивает поверхность запросов `ask.py`. Ровно пять инструментов: `kb_search, kb_node, kb_neighbors,
-  kb_stats, kb_neo`. Мутационных инструментов нет.
-- **Регистрация** (разово, вручную — действие администратора машины): в конфиге MCP-клиента → `mcp.servers`
-  добавить (пути — из вашего окружения):
+- **What it is:** `loader/kb_mcp.py`, a read-only MCP server on top of FastMCP (stdio, pin
+  `mcp>=1.30.0,<2`), wraps the `ask.py` query surface. Exactly five tools: `kb_search, kb_node,
+  kb_neighbors, kb_stats, kb_neo`. There are no mutation tools.
+- **Registration** (once, manually, a machine administrator action): in the MCP client config →
+  `mcp.servers`, add (paths come from your environment):
 
 ```json
 "kb": {
@@ -234,41 +243,41 @@ kb_neo        {"cypher": "MATCH (a)-[r:SOLVES]->(b) RETURN a.id AS src, b.id AS 
 }
 ```
 
-  После правки конфига нужен **перезапуск MCP-клиента**, чтобы инструменты появились. Env-блок не нужен:
-  pass-файлы читаются в рантайме, `SURREAL_URL`/`NEO4J_URI` по умолчанию loopback. stdio = spawn на клиента,
-  без демона.
-- **Read-only гарантия:** `kb_neo` фильтрует мутации до любого соединения (word-boundary блок-лист с
-  нормализацией: `SET` через перенос строки/таб/регистр не проходит; CALL-записи вида `db.createLabel`,
-  `apoc.create.*`, `apoc.merge.*` блокируются; read-процедуры и литералы с «write-словами» остаются
-  разрешены). Проверено 13 вариантами мутаций over-the-wire → `{error:read_only}`.
-  Оговорка: guard — блок-лист, не allow-list; экзотические write-процедуры вне namespaces `db`/`apoc`
-  теоретически могут пройти — но стор производный и пересобирается из канона, а мутация Neo4j агентами
-  запрещена табу (§6).
-- **Тесты/проверки:** `loader/tests/test_kb_mcp.py` (из `loader/`: `uv run pytest tests/ -q` — живой
-  контракт-сьют, требует поднятый стек).
+  After the config edit, an **MCP client restart** is needed for the tools to appear. An env block is
+  not needed: pass files are read at runtime, `SURREAL_URL`/`NEO4J_URI` default to loopback.
+  stdio = spawn by the client, no daemon.
+- **Read-only guarantee:** `kb_neo` filters mutations before any connection (a word-boundary block list
+  with normalization: `SET` split across a newline/tab/case does not pass; CALL invocations of the
+  `db.createLabel`, `apoc.create.*`, `apoc.merge.*` kind are blocked; read procedures and literals with
+  "write words" stay allowed). Verified with 13 mutation variants over the wire → `{error:read_only}`.
+  Caveat: the guard is a block list, not an allow list; exotic write procedures outside the `db`/`apoc`
+  namespaces could theoretically get through, but the store is derived and rebuilt from the canonical
+  layer, and Neo4j mutation by agents is forbidden by the taboos (§6).
+- **Tests/checks:** `loader/tests/test_kb_mcp.py` (from `loader/`: `uv run pytest tests/ -q`, a live
+  contract suite that requires the stack up).
 
-## 6. Табу (критичные правила)
+## 6. Taboos (critical rules)
 
-- Правки исходных проектов/серверов — только чтение; удалению/перемещению файлов в проектах — нет.
-- Секреты (пароли, токены, дампы утечек) — никогда в граф/файлы/логи; только `<redacted: путь>`.
-- Ручные правки в базах — нет (пересборка всё затрёт; канон вечный).
-- Neo4j/`ask.py neo` — не мутировать; прямое `neo4j`-соединение с записью агентам запрещено.
+- Source projects/servers are read-only; never delete or move files inside the projects.
+- Secrets (passwords, tokens, leak dumps) never go into the graph/files/logs; only `<redacted: path>`.
+- No manual edits in the databases (a rebuild overwrites everything; the canonical layer is eternal).
+- Do not mutate Neo4j/`ask.py neo`; a direct `neo4j` connection with writes is forbidden to agents.
 
-Дополнительно:
+Additionally:
 
-- Пароли из `runtime/*.pass` — не светить в выводах/логах/отчётах (читать в рантайме).
-- Neo4j Browser: http://127.0.0.1:7474/browser/ (человек, пароль `runtime/neo4j.pass`). Bloom НЕ
-  использовать — лицензия только Aura/коммерческий.
-- Порт 8123 в браузере открывать бесполезно — там API (корень редиректит на surrealdb.com).
-- Коммитить/пушить только по явному разрешению сопровождающего репозитория.
+- Never expose passwords from `runtime/*.pass` in outputs/logs/reports (read them at runtime).
+- Neo4j Browser: http://127.0.0.1:7474/browser/ (for the human; password `runtime/neo4j.pass`). Do NOT
+  use Bloom: the license is Aura/commercial only.
+- Opening port 8123 in a browser is pointless: it is an API (the root redirects to surrealdb.com).
+- Commit/push only with the repository maintainer's explicit permission.
 
-## 7. Указатели
+## 7. Pointers
 
-| Что | Где |
+| What | Where |
 |---|---|
-| Схема графа (labels, рёбра, evidence/confidence) | `<repo-root>\ONTOLOGY.md` |
-| Стек-решения (почему SurrealDB + Neo4j, версии, ops-находки) | `<repo-root>\ADR-001-stack.md` |
-| Быстрый старт и agent mode | `<repo-root>\README.md` |
+| Graph schema (labels, edges, evidence/confidence) | `<repo-root>\ONTOLOGY.md` |
+| Stack decisions (why SurrealDB + Neo4j, versions, ops findings) | `<repo-root>\ADR-001-stack.md` |
+| Quick start and agent mode | `<repo-root>\README.md` |
 
-Спорные и выходящие за скилл случаи (правка канона руками, коммиты, правки конфигов, миграция mcp 2.x,
-смена embed-модели) — эскалировать сопровождающему проекта.
+Disputed and out-of-scope cases (hand-editing the canonical layer, commits, config edits, mcp 2.x
+migration, changing the embed model) escalate to the project maintainer.
