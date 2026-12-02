@@ -6,24 +6,24 @@
 /* ---------------------------------------------------------------- data model */
 
 const TYPES = [
-  { key: "Pattern",   ru: "Паттерн",    ns: "pat",   color: "#f59e0b" },
-  { key: "Tech",      ru: "Технология", ns: "tech",  color: "#10b981" },
-  { key: "Component", ru: "Компонент",  ns: "comp",  color: "#14b8a6" },
-  { key: "Project",   ru: "Проект",     ns: "proj",  color: "#6366f1" },
-  { key: "Server",    ru: "Сервер",     ns: "srv",   color: "#3b82f6" },
-  { key: "Dossier",   ru: "Досье",      ns: "dos",   color: "#ec4899" },
-  { key: "Finding",   ru: "Находка",    ns: "find",  color: "#ef4444" },
-  { key: "Asset",     ru: "Актив",      ns: "asset", color: "#22d3ee" },
+  { key: "Pattern",   ru: "Pattern",    ns: "pat",   color: "#f59e0b" },
+  { key: "Tech",      ru: "Tech",       ns: "tech",  color: "#10b981" },
+  { key: "Component", ru: "Component",  ns: "comp",  color: "#14b8a6" },
+  { key: "Project",   ru: "Project",    ns: "proj",  color: "#6366f1" },
+  { key: "Server",    ru: "Server",     ns: "srv",   color: "#3b82f6" },
+  { key: "Dossier",   ru: "Dossier",    ns: "dos",   color: "#ec4899" },
+  { key: "Finding",   ru: "Finding",    ns: "find",  color: "#ef4444" },
+  { key: "Asset",     ru: "Asset",      ns: "asset", color: "#22d3ee" },
   { key: "Runbook",   ru: "Runbook",    ns: "rb",    color: "#6b7280" },
 ];
 const TYPE_BY_KEY = Object.fromEntries(TYPES.map((t) => [t.key, t]));
 const NS_TO_TYPE = Object.fromEntries(TYPES.map((t) => [t.ns, t.key]));
 
 const PROP_RU = {
-  kind: "Вид", problem: "Проблема", solution: "Решение", caveats: "Оговорки",
-  steps: "Шаги", path: "Путь", domain: "Домен", owner: "Владелец",
-  status: "Статус", source: "Источник", tags: "Теги", version: "Версия",
-  stack: "Стек", url: "Адрес", note: "Заметка",
+  kind: "Kind", problem: "Problem", solution: "Solution", caveats: "Caveats",
+  steps: "Steps", path: "Path", domain: "Domain", owner: "Owner",
+  status: "Status", source: "Source", tags: "Tags", version: "Version",
+  stack: "Stack", url: "URL", note: "Note",
 };
 
 const API = {
@@ -65,7 +65,7 @@ function typeColor(type, id) {
 
 function typeLabel(type, id) {
   const t = TYPE_BY_KEY[type] || TYPE_BY_KEY[typeOfId(id)] || null;
-  return t ? t.ru : "Узел";
+  return t ? t.ru : "Node";
 }
 
 function chipHtml(id, type) {
@@ -325,11 +325,11 @@ async function api(path) {
 }
 
 function errText(e) {
-  if (e.status === 503) return "Хранилище недоступно — проверьте, что SurrealDB и Neo4j запущены";
-  if (e.status === 502) return `Ошибка хранилища: ${e.message}`;
-  if (e.status === 404) return "Узел не найден в базе";
+  if (e.status === 503) return "Store unavailable. Check that SurrealDB and Neo4j are running";
+  if (e.status === 502) return `Store error: ${e.message}`;
+  if (e.status === 404) return "Node not found in the database";
   if (e.status === 400) return e.message;
-  return e.message || "Неизвестная ошибка";
+  return e.message || "Unknown error";
 }
 
 /* ---------------------------------------------------------------- chrome state */
@@ -349,9 +349,9 @@ function setBusy(on, label) {
   state.busy = on;
   const box = $("canvas-status");
   box.hidden = !on;
-  $("canvas-status-text").textContent = label || "Загрузка";
-  if (on) setStatus("busy", label || "Загрузка");
-  else setStatus("ready", "Готово");
+  $("canvas-status-text").textContent = label || "Loading";
+  if (on) setStatus("busy", label || "Loading");
+  else setStatus("ready", "Ready");
 }
 
 function showBanner(text) {
@@ -390,7 +390,7 @@ function onQueryInput() {
 
 async function runSearch(q) {
   const token = ++state.searchToken;
-  setNote("Поиск…");
+  setNote("Searching…");
   renderSkeleton();
   try {
     const data = await api(API.search(q));
@@ -399,19 +399,19 @@ async function runSearch(q) {
     renderResults();
     const n = state.results.length;
     if (!n) {
-      setNote("Ничего не нашлось");
+      setNote("Nothing found");
     } else if (data.contains_fallback) {
-      setNote(`Найдено: ${fmt(n)} · CONTAINS вместо BM25`, "warn");
+      setNote(`Found: ${fmt(n)} · CONTAINS instead of BM25`, "warn");
     } else {
-      setNote(`Найдено: ${fmt(n)}`);
+      setNote(`Found: ${fmt(n)}`);
     }
     $("results-count").textContent = n ? fmt(n) : "";
   } catch (e) {
     if (token !== state.searchToken) return;
     state.results = [];
     renderResults();
-    setNote("Ошибка поиска", "error");
-    renderError("Поиск не выполнен", errText(e));
+    setNote("Search error", "error");
+    renderError("Search failed", errText(e));
   }
 }
 
@@ -445,15 +445,15 @@ function renderResults() {
     if (!q) {
       wrap.innerHTML =
         '<svg class="ic ic-lg" aria-hidden="true"><use href="#i-search"/></svg>' +
-        '<p>Введите запрос — например, «пример», «example» или «миграция».</p>';
+        '<p>Type a query, for example "pattern", "example" or "server".</p>';
     } else if (q.length < 3) {
       wrap.innerHTML =
         '<svg class="ic ic-lg" aria-hidden="true"><use href="#i-search"/></svg>' +
-        '<p>Нужно минимум 3 символа.</p>';
+        '<p>Enter at least 3 characters.</p>';
     } else {
       wrap.innerHTML =
         '<svg class="ic ic-lg" aria-hidden="true"><use href="#i-search"/></svg>' +
-        '<p>По этому запросу узлов нет. Попробуйте другую формулировку или загрузите весь граф.</p>';
+        '<p>No nodes match this query. Try different wording or load the full graph.</p>';
     }
     box.appendChild(wrap);
     return;
@@ -483,7 +483,7 @@ function detailEmpty() {
   return (
     '<div class="detail-empty">' +
     '<svg class="ic ic-lg" aria-hidden="true"><use href="#i-branch"/></svg>' +
-    "<p>Выберите узел в графе или в выдаче — здесь появятся его поля, связи и источники.</p></div>"
+    "<p>Select a node in the graph or in the results; its fields, links and sources will appear here.</p></div>"
   );
 }
 
@@ -503,12 +503,12 @@ function renderDetail(node, nb) {
   chip.style.setProperty("--c-soft", rgba(c, 0.14));
 
   const fields = [];
-  fields.push(["Идентификатор", `<span class="mono">${esc(key)}</span>`]);
-  fields.push(["Тип", esc(typeLabel(type, key))]);
-  if (node.confidence) fields.push(["Уверенность", esc(node.confidence)]);
-  if (node.summary) fields.push(["Сводка", esc(node.summary)]);
+  fields.push(["ID", `<span class="mono">${esc(key)}</span>`]);
+  fields.push(["Type", esc(typeLabel(type, key))]);
+  if (node.confidence) fields.push(["Confidence", esc(node.confidence)]);
+  if (node.summary) fields.push(["Summary", esc(node.summary)]);
   if (node.embedding_sha) {
-    fields.push(["Отпечаток", `<span class="mono">${esc(String(node.embedding_sha).slice(0, 16))}…</span>`]);
+    fields.push(["Fingerprint", `<span class="mono">${esc(String(node.embedding_sha).slice(0, 16))}…</span>`]);
   }
 
   const props = Object.entries(node.props || {}).filter(([k]) => k !== "name");
@@ -535,20 +535,20 @@ function renderDetail(node, nb) {
           `<span class="rel-type">${esc(e.type)}</span>` +
           `<span class="rel-target">${esc(nameById.get(other) || other)}</span></button></li>`;
       }).join("") + "</ul>"
-    : '<p class="prop-value">Связей нет</p>';
+    : '<p class="prop-value">No links</p>';
 
   const ev = (node.evidence || []).map((e) => (typeof e === "string" ? e : e.src)).filter(Boolean);
   const evHtml = ev.length
     ? `<ul class="src-list">${ev.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>`
-    : '<p class="prop-value">Источники не указаны</p>';
+    : '<p class="prop-value">No sources listed</p>';
 
   box.innerHTML =
     `<div class="detail-head">${chipHtml(key, type)}<h3 class="detail-title">${esc(node.name || key)}</h3></div>` +
     `<dl class="detail-fields">${fields.map(([k, v]) =>
       `<div class="detail-field"><dt>${esc(k)}</dt><dd>${v}</dd></div>`).join("")}</dl>` +
-    (propHtml ? `<section class="detail-section"><h3>Свойства</h3>${propHtml}</section>` : "") +
-    `<section class="detail-section"><h3>Связи (${fmt(rels.length)})</h3>${relHtml}</section>` +
-    `<section class="detail-section"><h3>Источники</h3>${evHtml}</section>`;
+    (propHtml ? `<section class="detail-section"><h3>Properties</h3>${propHtml}</section>` : "") +
+    `<section class="detail-section"><h3>Links (${fmt(rels.length)})</h3>${relHtml}</section>` +
+    `<section class="detail-section"><h3>Sources</h3>${evHtml}</section>`;
 
   box.querySelectorAll(".rel").forEach((b) =>
     b.addEventListener("click", () => openNode(b.dataset.id)));
@@ -566,7 +566,7 @@ async function openNode(id) {
     await loadDetail(id);
     return;
   }
-  setBusy(true, "Загрузка узла");
+  setBusy(true, "Loading node");
   showBanner(null);
   try {
     if (state.depth === 2) {
@@ -583,7 +583,7 @@ async function openNode(id) {
     selectInGraph(id);
     applyTypeFilter();
     setHasGraph(cy.nodes().length > 0);
-    setMeta(`${fmt(cy.nodes().length)} узлов · ${fmt(cy.edges().length)} связей`);
+    setMeta(`${fmt(cy.nodes().length)} nodes · ${fmt(cy.edges().length)} links`);
     if (state.depth === 2) await loadDetail(id);
   } catch (e) {
     showBanner(errText(e));
@@ -617,7 +617,7 @@ async function loadDetail(id) {
 
 async function loadFullGraph() {
   if (state.busy) return;
-  setBusy(true, "Загрузка графа");
+  setBusy(true, "Loading graph");
   showBanner(null);
   try {
     const g = await api(API.graph());
@@ -626,8 +626,8 @@ async function loadFullGraph() {
     await layoutGraph(null);
     applyTypeFilter();
     setHasGraph(cy.nodes().length > 0);
-    setMeta(`${fmt(cy.nodes().length)} узлов · ${fmt(cy.edges().length)} связей`);
-    setStatus("ready", "Готово");
+    setMeta(`${fmt(cy.nodes().length)} nodes · ${fmt(cy.edges().length)} links`);
+    setStatus("ready", "Ready");
   } catch (e) {
     showBanner(errText(e));
   } finally {
@@ -644,11 +644,11 @@ async function loadStats() {
     const n = s.neo4j && s.neo4j.nodes != null ? s.neo4j.nodes : null;
     const e = s.neo4j && s.neo4j.edges != null ? s.neo4j.edges : null;
     $("status-stats").textContent =
-      `Surreal ${fmt(sur)} · Neo4j ${fmt(n)}/${fmt(e)} · Ollama ${s.ollama ? "ок" : "нет"}`;
-    if (!state.busy) setStatus("ready", "Готово");
+      `Surreal ${fmt(sur)} · Neo4j ${fmt(n)}/${fmt(e)} · Ollama ${s.ollama ? "up" : "down"}`;
+    if (!state.busy) setStatus("ready", "Ready");
   } catch (e) {
-    $("status-stats").textContent = "Хранилища недоступны";
-    setStatus("error", "Ошибка соединения");
+    $("status-stats").textContent = "Stores unavailable";
+    setStatus("error", "Connection error");
   }
 }
 
@@ -799,4 +799,4 @@ wire();
 renderResults();
 renderDetail(null);
 loadStats();
-setStatus("ready", "Готово");
+setStatus("ready", "Ready");
