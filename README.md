@@ -2,14 +2,50 @@
 <p align="center">
   <img src="Synapse.png" alt="Synapse — Your personal graph knowledge base for AI agents" width="100%">
 </p>
-A local-first knowledge graph that runs entirely on your machine: plain JSONL files are the
-source of truth, and two derived stores (SurrealDB and Neo4j) are rebuilt from them in seconds.
-Search is hybrid: morphological Russian and English BM25 plus 768-dimensional vector search
-(Ollama, `embeddinggemma:300m`), merged client-side with reciprocal rank fusion
-(`1/(60+rank)`). There is zero LLM extraction in the pipeline: every record carries explicit
-evidence, and a validator gates everything before it reaches the stores.
+**Synapse is a local-first knowledge graph that gives AI agents context backed by evidence instead of recalled guesses. Plain JSONL files are the source of truth, and two derived stores (SurrealDB and Neo4j) are rebuilt from them deterministically and queried through a read-only MCP server.**
 
-Nothing leaves the loopback interface. All services bind to `127.0.0.1` only.
+Search is hybrid: morphological Russian and English BM25 plus 768-dimensional vector search (Ollama, `embeddinggemma:300m`), merged client-side with reciprocal rank fusion (`1/(60+rank)`). The pipeline has no LLM extraction. Every record carries an explicit evidence field, and a validator checks each record before any rebuild.
+
+All services bind to `127.0.0.1` only, so nothing leaves the loopback interface.
+
+```mermaid
+flowchart LR
+    subgraph canon[Canon: git-versioned JSONL]
+        N[graph/nodes/*.jsonl]
+        E[graph/edges/*.jsonl]
+    end
+    IN[inbox/&lt;campaign&gt;/] -->|merge_inbox.py| N
+    N --> V[validate.py: schema · ids · evidence · secret scan]
+    E --> V
+    V -->|gates the build| S[(SurrealDB: BM25 + HNSW kNN)]
+    V --> O[Ollama embeddings] --> NEO[(Neo4j: graph traversals)]
+    S --> Q[ask.py CLI · kb_* MCP tools (read-only)]
+    NEO --> Q
+    Q --> AG[AI agent]
+    Q --> UI[Local web explorer]
+```
+
+## Quick start
+
+```bash
+git clone https://github.com/Keutonim/Synapse.git && cd Synapse
+cp runtime/surreal.pass.example runtime/surreal.pass        # Windows: copy
+cp runtime/neo4j.pass.example runtime/neo4j.pass
+cp runtime/secret-deny.txt.example runtime/secret-deny.txt
+tools/start-all.sh            # Windows: powershell -NoProfile -ExecutionPolicy Bypass -File tools\start-all.ps1
+cd loader && uv run python ask.py stats                     # first start rebuilds the demo dataset
+```
+
+The copy commands put the example secrets in place. The start script brings up SurrealDB, Neo4j and Ollama and, on a fresh database, runs the first rebuild of the demo dataset. On Windows use `copy` and the PowerShell line noted in the block.
+
+Short requirements: Python 3.12 with [uv](https://docs.astral.sh/uv/), SurrealDB 3.x, Neo4j Community 2026.07.x with a JDK 21, and Ollama with `ollama pull embeddinggemma:300m`. The two stores can also run from `docker compose up -d`. Details are below.
+
+## Agent flow
+
+1. **Collect**: add records under `inbox/<name>/graph/`, or edit canon directly.
+2. **Gate**: `uv run python validate.py` must report `problems=0`.
+3. **Rebuild**: `uv run python rebuild_all.py` recreates both stores from canon.
+4. **Ask**: agents query through the read-only MCP tools (`kb_search`, `kb_node`, `kb_neighbors`, `kb_stats`, `kb_neo`) or the `ask.py` CLI. Nothing an agent does can mutate the graph.
 
 ## How it works
 
@@ -81,7 +117,7 @@ Mutually exclusive with `tools/*.sh` on the same host ports — never run both a
 Compose keeps its stores in separate dirs (`runtime/*-compose`), so container and native
 data never mix.
 
-## Quickstart
+## Quickstart: step by step
 
 1. Configure `runtime/` (all of it is gitignored, never committed):
 
