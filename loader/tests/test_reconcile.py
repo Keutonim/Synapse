@@ -285,23 +285,32 @@ def test_canon_file_selection_is_consistent_across_the_three_implementations(tmp
 
 # ------------------------------------------------------------------ 9
 
-def test_evidence_files_are_written_only_when_kb_evidence_dir_is_set(monkeypatch, tmp_path):
-    ev = tmp_path / "evidence"
-    monkeypatch.setenv("KB_EVIDENCE_DIR", str(ev))
+def test_a3_evidence_files_follow_kb_evidence_dir(monkeypatch, tmp_path):
+    """D-9 / N-3: the three A3 artifacts land in KB_EVIDENCE_DIR when the
+    variable is set (the WP9 producing step) and nothing is written when it is
+    unset (CI keeps running the plain suite)."""
+    target = os.environ.get("KB_EVIDENCE_DIR")
     fs, fd, root = abort_state(monkeypatch, tmp_path)
-    dry = R.reconcile(store="surreal", client=fs, driver=fd, model=MODEL)
-    _emit("A3-dryrun.json", dry)
-    app = R.reconcile(store="surreal", apply=True, client=fs, driver=fd, model=MODEL)
-    _emit("A3-apply.json", app)
+    p1 = _emit("A3-dryrun.json", R.reconcile(store="surreal", client=fs, driver=fd, model=MODEL))
+    p2 = _emit("A3-apply.json", R.reconcile(store="surreal", apply=True, client=fs, driver=fd,
+                                            model=MODEL))
     LG.main()
     LN.main()
     fake_embed_stage(fs)
-    _emit("A3-postrebuild-snapshot.json", S.build_snapshot(client=fs, driver=fd))
-    assert sorted(p.name for p in ev.iterdir()) == [
-        "A3-apply.json", "A3-dryrun.json", "A3-postrebuild-snapshot.json"]
-    payload = json.loads((ev / "A3-dryrun.json").read_text(encoding="utf-8"))
-    assert payload["evidence_level"] == "semantics-only (stateful fakes)"
-    assert [e["key"] for e in payload["surreal"]["orphan_nodes"]] == ["pat:fixture-a"]
+    p3 = _emit("A3-postrebuild-snapshot.json", S.build_snapshot(client=fs, driver=fd))
+    if target:
+        names = {p.name for p in Path(target).glob("A3-*.json")}
+        assert {"A3-apply.json", "A3-dryrun.json",
+                "A3-postrebuild-snapshot.json"} <= names
+        dry = json.loads(p1.read_text(encoding="utf-8"))
+        assert dry["evidence_level"] == "semantics-only (stateful fakes)"
+        assert [e["key"] for e in dry["surreal"]["orphan_nodes"]] == ["pat:fixture-a"]
+        applied = json.loads(p2.read_text(encoding="utf-8"))
+        assert [e["key"] for e in applied["removed"]["surreal"]["nodes"]] == ["pat:fixture-a"]
+        assert json.loads(p3.read_text(encoding="utf-8"))["surreal"]["documents"] == 3
+    else:
+        assert (p1, p2, p3) == (None, None, None)
+        assert not list(tmp_path.glob("A3-*.json"))
 
 
 def test_nothing_is_written_when_kb_evidence_dir_is_unset(monkeypatch, tmp_path):
