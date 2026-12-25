@@ -9,6 +9,12 @@ Search is hybrid: morphological Russian and English BM25 plus 768-dimensional ve
 (`1/(60+rank)`). There is zero LLM extraction in the pipeline: every record carries explicit
 evidence, and a validator gates everything before it reaches the stores.
 
+Every derived record carries provenance: the canon file and line it came from
+(`src_file`, `src_line`), a content hash of the parsed canon record (`content_hash`) and a
+stable source line id (`src_line_id`). Line numbers are revision-scoped — a merge that
+renumbers the canon does not change `src_line_id`, and reconciliation never compares
+`src_line` for equality.
+
 Nothing leaves the loopback interface. All services bind to `127.0.0.1` only.
 
 ## How it works
@@ -27,16 +33,58 @@ loader/rebuild_all.py                   full pipeline: merge -> validate -> Surr
    BM25 + kNN        embeddings      graph traversals (read-only for agents)
 ```
 
-- `loader/load_graph.py` loads canon into SurrealDB (schema, tables, BM25 analyzers, HNSW index).
+- `loader/load_graph.py` loads canon into SurrealDB (schema, tables, BM25 analyzers, HNSW index) and
+  stamps the four provenance fields on every document and relation.
 - `loader/embed.py` computes embeddings for nodes with stale `embedding_sha` (batch endpoint,
   delta-only updates).
-- `loader/load_neo4j.py` mirrors the graph into Neo4j (batched UNWIND, fulltext index).
+- `loader/load_neo4j.py` mirrors the graph into Neo4j (batched UNWIND, fulltext index) and stamps the
+  same four provenance fields on every node and relationship.
+- `loader/provenance.py` holds the canonical-JSON hashing (`HASH_ALGO = "sha256-canonjson-v1"`);
+  `loader/snapshot.py` and `loader/reconcile.py` compare the stores with canon expectations;
+  `loader/crash_recovery.py` drives the crash-recovery procedure.
 - `loader/ask.py` is the CLI; `loader/kb_mcp.py` is a read-only MCP connector; `ui/server.py`
   serves a local web explorer on port 8321.
 
 Both stores are derived and disposable: delete them, re-run the rebuild, and the state is
 recreated deterministically from canon. The canon itself is append-friendly and reviewed by
-`loader/validate.py` before every rebuild.
+`loader/validate.py` before every rebuild. `loader/reconcile.py` compares both stores with canon
+expectations (dry-run by default; `--apply` removes orphans only).
+
+## Provenance and reconciliation
+
+Every derived record — a SurrealDB document, a SurrealDB relation, a Neo4j node and a Neo4j
+relationship — carries four provenance fields written by the loaders:
+
+| field | meaning |
+|---|---|
+| `src_file` | canon-relative POSIX path of the JSONL file the record came from |
+| `src_line` | 1-based line number in `src_file` **at load time** — a revision-scoped locator, never used for equality |
+| `content_hash` | sha256 over the canonical JSON of the parsed canon record |
+| `src_line_id` | `f"{src_file}#{record_key}@{content_hash[:16]}"` — the stable source line id |
+
+`content_hash` uses `HASH_ALGO = "sha256-canonjson-v1"`: `json.dumps(obj, sort_keys=True,
+ensure_ascii=False, separators=(",", ":"))` hashed as UTF-8, so the hash is stable under key order,
+whitespace and re-serialisation. `src_line_id` contains no line number, so a merge that renumbers
+the canon does not change it; `src_line` is kept only to locate the line today.
+
+Two CLIs read the stores and compare them with canon expectations:
+
+```
+uv run python snapshot.py --out FILE [--store all|surreal|neo4j] [--spot N]
+uv run python reconcile.py [--apply] [--store all|surreal|neo4j] [--json FILE] [--quiet]
+```
+
+- `snapshot.py` is read-only: counts, sorted hash sets, row digests and an optional deterministic
+  spot check of stored provenance against the canon. Exit `0` ok / `2` error.
+- `reconcile.py` is **canon-driven**: the canon alone decides what an orphan is. It never compares
+  the stores with each other, never heals a row from a store and never writes canon. Dry-run is the
+  default; `--apply` removes **orphans only** (edges before nodes) and is all-or-nothing: if a
+  derivation guard fires, nothing is deleted anywhere and the run exits `2`. Exit codes: `0` no
+  differences, `1` differences found, `2` usage/connection error or a guard refusal under
+  `--apply`. `stale`, `missing` and `misplaced` are reported only — their remedy is a rebuild.
+
+`KB_FAILPOINT` is a **test-only** crash-injection variable (`loader/failpoints.py`): it is inert
+unless it equals a failpoint name and must never be set in a real run.
 
 ## Requirements
 
@@ -193,7 +241,7 @@ Per-service control on Linux: `tools/surreal.sh start|stop|status [--port 8123]`
 | Command | Purpose |
 |---|---|
 | `ask.py search "<text>"` | hybrid BM25 + vector search, top-12 with ids; CONTAINS fallback when BM25 finds nothing |
-| `ask.py node <id>` | full node record without the embedding vector |
+| `ask.py node <id>` | full node record without the embedding vector, including the four provenance fields |
 | `ask.py neighbors <id>` | all incoming and outgoing edges by type |
 | `ask.py stats` | SurrealDB table counts (one line per label table) |
 | `ask.py sql "<SurrealQL>"` | raw SurrealQL (read) |
@@ -257,7 +305,8 @@ path; substitute your clone location); any other agent can consume the same file
    `graph/nodes/*.jsonl`, `graph/edges/*.jsonl`.
 3. Gate: `cd loader && uv run python validate.py` must report `problems=0`.
 4. Rebuild: `cd loader && uv run python rebuild_all.py` (needs SurrealDB + Neo4j + Ollama up).
-5. Verify: `ask.py stats`, `ask.py node <new-id>`.
+5. Verify: `ask.py stats`, `ask.py node <new-id>`, and `uv run python reconcile.py` (dry-run; it
+   reports orphans, stale, missing and misplaced rows against canon).
 
 No evidence, no node. Secrets never enter the graph: the validator scans every string against
 the deny-list plus heuristic patterns and fails the build on any hit.

@@ -29,7 +29,8 @@ All services listen on 127.0.0.1 only. The graph schema lives in `ONTOLOGY.md`, 
 
 Split roles (ADR-001): **Surreal** is morphological RU/EN BM25 + kNN; **Neo4j** is traversals and
 structural queries (for agents through `ask.py neo` or `kb_neo`, read-only). Both are derived from the
-canonical layer.
+canonical layer. Every derived record (SurrealDB document/relation, Neo4j node/relationship) carries
+provenance: `src_file`, `src_line`, `content_hash`, `src_line_id`.
 
 ## 2. Starting and stopping
 
@@ -138,9 +139,9 @@ uv run python ask.py neo "MATCH (a)-[r:SOLVES]->(b) RETURN a.id AS src, b.id AS 
 
 | Tool | Contract |
 |---|---|
-| `kb_search(text, limit=12)` | hybrid BM25+vector; CONTAINS fallback when BM25 finds 0 hits; returns `{results:[{id,label,name,score,snippet}], contains_used, warnings}` |
-| `kb_node(id)` | full node record (no embedding): key/labels/props/evidence[]/confidence; errors `not_found` / `invalid_id` |
-| `kb_neighbors(id)` | `{id, out:{type:[ids]}, in:{type:[ids]}}`; directions are classified on the server |
+| `kb_search(text, limit=12)` | hybrid BM25+vector; CONTAINS fallback when BM25 finds 0 hits; returns `{results:[{id,label,name,score,snippet,provenance}], contains_used, warnings}` — every item carries `provenance: {src_line_id, src_file, src_line, content_hash}` |
+| `kb_node(id)` | full node record (no embedding): key/labels/props/evidence[]/confidence plus the four provenance fields and a top-level `provenance` object; errors `not_found` / `invalid_id` |
+| `kb_neighbors(id)` | `{id, out:{type:[ids]}, in:{type:[ids]}, edges:[{type,direction,src,dst,provenance}]}`; directions are classified on the server, `edges` is sorted by (direction, type, src, dst) |
 | `kb_stats()` | `{labels, confidence, edge_types, health:{surreal,neo4j}}` from the live stores |
 | `kb_neo(cypher)` | read-only guard + execution; `{rows}` or `{error: read_only / store_unavailable / query_error}` |
 
@@ -155,6 +156,8 @@ kb_neo        {"cypher": "MATCH (a)-[r:SOLVES]->(b) RETURN a.id AS src, b.id AS 
 ```
 
 - Freshness: there is no cache: after a rebuild the data is visible without a session restart.
+  Provenance (`src_file`/`src_line`/`content_hash`/`src_line_id`) is whatever the last rebuild wrote;
+  `src_line` is revision-scoped, so it may point at a different line after a merge.
 - `kb_sql` is NOT implemented (raw SurrealQL is available through `ask.py sql`). When a store is
   unavailable: `{"error":"store_unavailable", "hint":"tools/start-all.ps1 start"}`: bring the stack
   up (§2) and repeat the query.
@@ -197,12 +200,17 @@ kb_neo        {"cypher": "MATCH (a)-[r:SOLVES]->(b) RETURN a.id AS src, b.id AS 
    ingest): new nodes stay without vectors, full-text search is unaffected.
 5. Retrievability check: `kb_stats` / `ask.py stats` / `GET /api/stats`, the counters grew;
    `kb_node("<new id>")` returns the node with evidence.
+6. Reconciliation check (from `loader/`): `uv run python reconcile.py` — canon-driven, dry-run by
+   default; it reports orphans, stale, missing and misplaced rows. `--apply` removes orphans only.
 
 **Tool defects (do not step on these):**
 
 - `tools/merge_inbox.py` and `loader/rebuild_all.py` do NOT parse command line arguments: a call with
   `--help` IRREVERSIBLY executes the merge of all pending inboxes into the canonical layer. Pass no
-  flags to these scripts (except the documented `--skip-embed` of `rebuild_all.py`).
+  flags to these scripts (except the documented `--skip-embed`, `--no-merge` and
+  `--failpoint NAME` of `rebuild_all.py`). `--no-merge` skips the merge leg entirely, so a rebuild
+  never rewrites the canonical layer; `--failpoint NAME` is test-only crash injection, equivalent to
+  `KB_FAILPOINT`.
 - System python has no `neo4j` driver and breaks the rebuild at the `load_neo4j` step: use ONLY
   `loader\.venv\Scripts\python.exe` (or `uv run python` from the `loader` directory).
 - The merge takes ALL pending inboxes at once (it iterates `inbox/*/graph/*.jsonl`), so the canonical
@@ -224,6 +232,8 @@ kb_neo        {"cypher": "MATCH (a)-[r:SOLVES]->(b) RETURN a.id AS src, b.id AS 
 - `confidence`: `verified` (collected straight from project code/documents) | `documented` (from
   project documentation) | `inferred` (derived, needs verification).
 - Secrets NEVER go into the graph: the validator scans a deny list plus heuristics, any hit = FAIL.
+- The four provenance fields (`src_file`, `src_line`, `content_hash`, `src_line_id`) are written by the
+  loaders on the derived side; they are never part of canon and are never hand-edited.
 - Dossiers: a file in `dossiers/<area>/`, then a `dos:<id>` node + `PART_OF` / `DOCUMENTED_IN` edges.
 - Hand-editing canonical files is a deliberate exception; the standard path is inbox → merge → validate
   → rebuild. Discuss disputed cases with the repository maintainer.
@@ -252,7 +262,9 @@ kb_neo        {"cypher": "MATCH (a)-[r:SOLVES]->(b) RETURN a.id AS src, b.id AS 
   "write words" stay allowed). Verified with 13 mutation variants over the wire → `{error:read_only}`.
   Caveat: the guard is a block list, not an allow list; exotic write procedures outside the `db`/`apoc`
   namespaces could theoretically get through, but the store is derived and rebuilt from the canonical
-  layer, and Neo4j mutation by agents is forbidden by the taboos (§6).
+  layer, and Neo4j mutation by agents is forbidden by the taboos (§6). Reconciliation is the
+  sanctioned comparison path: `reconcile.py` is canon-driven, dry-run by default, and its
+  `--apply` removes orphans only.
 - **Tests/checks:** `loader/tests/test_kb_mcp.py` (from `loader/`: `uv run pytest tests/ -q`, a live
   contract suite that requires the stack up).
 
@@ -261,6 +273,9 @@ kb_neo        {"cypher": "MATCH (a)-[r:SOLVES]->(b) RETURN a.id AS src, b.id AS 
 - Source projects/servers are read-only; never delete or move files inside the projects.
 - Secrets (passwords, tokens, leak dumps) never go into the graph/files/logs; only `<redacted: path>`.
 - No manual edits in the databases (a rebuild overwrites everything; the canonical layer is eternal).
+  The one sanctioned exception is `loader/reconcile.py --apply`: canon-driven, dry-run by default,
+  orphans only (edges before nodes). `stale`, `missing` and `misplaced` rows are reported, never
+  deleted, and their remedy is a rebuild.
 - Do not mutate Neo4j/`ask.py neo`; a direct `neo4j` connection with writes is forbidden to agents.
 
 Additionally:

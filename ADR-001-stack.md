@@ -16,13 +16,19 @@ operational findings below were all verified hands-on on Windows.
   `embedding_sha` is model-aware: sha256(model + text), so a model swap only re-embeds stale
   rows. An earlier candidate (`embeddinggemma-2:270m`) was not runnable on Windows at decision
   time (MLX-only build); switching back is a one-line tag change since prefixes and dimensionality
-  match.
+  match. The same "hash the inputs, store the hash" precedent now covers provenance: every derived
+  record carries `content_hash` (sha256 over the canonical JSON of the parsed canon record,
+  `HASH_ALGO = "sha256-canonjson-v1"`) and the stable `src_line_id`, next to the model-aware
+  `embedding_sha`.
 - **Loading**: deterministic, **no LLM extraction**. `loader/validate.py` gates every rebuild
-  (schema, duplicate ids, edge endpoints, secret scan).
+  (schema, duplicate ids, edge endpoints, secret scan). Both loaders stamp provenance (`src_file`,
+  `src_line`, `content_hash`, `src_line_id`) on every row they write, and
+  `loader/reconcile.py` compares the stores with canon expectations.
 - **Second backend**: Neo4j Community Edition 2026.07.1 on the same canon (bolt 7687, http 7474,
   loopback). Role split: Surreal = hybrid BM25 + kNN search surface; Neo4j = structural
   traversals (neighbors, SOLVES chains, cycles), read-only for agents. Both stores are derived
-  and rebuilt in seconds by `loader/rebuild_all.py`.
+  and rebuilt in seconds by `loader/rebuild_all.py`. Neo4j nodes and relationships carry the same
+  four provenance fields as the SurrealDB rows.
 
 ## Why not the alternatives (evaluated hands-on, 09/2026)
 
@@ -40,7 +46,9 @@ operational findings below were all verified hands-on on Windows.
 SurrealDB won the primary slot: actively developed, one executable, document + graph + vector +
 fulltext in one engine, plain REST (no ws dependencies in the loader), portable data files.
 Its weaker Cypher story (RELATE instead of Cypher) is isolated inside `loader/load_graph.py`;
-canon never depends on engine-specific syntax.
+canon never depends on engine-specific syntax. The Surreal-specific declarations — including the
+four `option<...>` provenance fields on every node and relation table — live in
+`loader/load_graph.py`.
 
 ## Operational findings: running Neo4j CE on Windows from an unpacked distribution
 
