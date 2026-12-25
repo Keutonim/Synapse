@@ -23,6 +23,17 @@ jobs:
           SURREAL_PASS: ci-stub-pass
           NEO4J_PASS: ci-stub-pass
         run: uv run pytest -q tests --ignore=tests/test_kb_mcp.py
+      - name: Provenance, reconciliation and crash-recovery (autonomous)
+        working-directory: loader
+        env:
+          SURREAL_PASS: ci-stub-pass
+          NEO4J_PASS: ci-stub-pass
+        run: uv run pytest -q tests/test_provenance.py tests/test_snapshot.py tests/test_reconcile.py tests/test_crash_recovery.py
+      - name: No live stores, no failpoint in CI
+        run: |
+          test -z "${KB_FAILPOINT:-}"
+          test -z "${SURREAL_URL:-}"
+          test -z "${NEO4J_URI:-}"
       # test_kb_mcp.py is excluded: it is an integration suite against the live loopback stores
       # (SurrealDB :8123, Neo4j :7687) plus canonical JSONL — live services are out of CI scope
       # by decision (state.md): they stay local/WSL.
