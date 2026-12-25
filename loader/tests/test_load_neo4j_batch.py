@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 import load_neo4j as LN
+import provenance as P
 
 
 # ------------------------------------------------------------------ fakes
@@ -138,7 +139,10 @@ def test_unwind_node_batches_and_fields(fake_neo, monkeypatch, tmp_path, capsys)
         assert len(kw["rows"]) == 400
         r = kw["rows"][0]
         assert set(r) == {"props", "id", "conf", "name", "summary",
-                          "stxt", "ev", "kind"}           # the 8 legacy fields
+                          "stxt", "ev", "kind",
+                          "src_file", "src_line", "content_hash", "src_line_id"}
+        assert r["content_hash"] == P.content_hash(expected)
+        assert isinstance(r["src_line"], int)
         assert json.loads(r["props"]["tags"]) == ["a", "b"]   # json-dump rule
         assert json.loads(r["props"]["meta"]) == expected["props"]["meta"]
         assert r["ev"] == json.dumps(expected["evidence"], ensure_ascii=False)
@@ -146,6 +150,8 @@ def test_unwind_node_batches_and_fields(fake_neo, monkeypatch, tmp_path, capsys)
     assert "SET n += row.props, n.id=row.id, n.confidence=row.conf," in q0
     assert "n.name=row.name, n.summary=row.summary," in q0
     assert "n.search_txt=row.stxt, n.evidence=row.ev, n.kind=row.kind" in q0
+    assert "n.src_file=row.src_file, n.src_line=row.src_line," in q0
+    assert "n.content_hash=row.content_hash, n.src_line_id=row.src_line_id" in q0
 
     # single label, 1200 nodes -> chunks of 500/500/200
     nodes = [node(i, ["Pattern"]) for i in range(1200)]
@@ -176,9 +182,18 @@ def test_edges_grouped_by_type_merge_template(fake_neo, monkeypatch, tmp_path, c
     for q, kw in tx:
         assert q.startswith("UNWIND $rows AS row MATCH (a {id: row.src}), "
                             "(b {id: row.dst}) MERGE (a)-[r:`")
-        assert q.endswith("]->(b) SET r += row.props, r.evidence = row.ev")
+        assert q.endswith("]->(b) SET r += row.props, r.evidence = row.ev, "
+                          "r.src_file=row.src_file, r.src_line=row.src_line, "
+                          "r.content_hash=row.content_hash, r.src_line_id=row.src_line_id")
+        row0 = kw["rows"][0]
+        assert set(row0) == {"src", "dst", "props", "ev",
+                             "src_file", "src_line", "content_hash", "src_line_id"}
+        assert isinstance(row0["src_line"], int)
         assert kw["rows"][0]["ev"] == json.dumps(
             edge("pat:n0000", "pat:n0001", "SOLVES")["evidence"], ensure_ascii=False)
+    solves_row = [kw for q, kw in tx if "`SOLVES`" in q][0]["rows"][0]
+    assert solves_row["content_hash"] == P.content_hash(
+        edge("pat:n0000", "pat:n0001", "SOLVES"))
     out = capsys.readouterr().out
     assert "neo4j loaded nodes=3 edges=3 skipped=1" in out
 
@@ -202,3 +217,12 @@ def test_fulltext_index_and_await_once_at_end(fake_neo, monkeypatch, tmp_path):
     assert session_stmts.index(ft[0]) == 2 * len(LN.LABELS)  # right after wipe+constraints
     assert fake_neo["committed"] is True
     assert fake_neo["closed"] is True
+
+
+def test_canon_dirs_default_and_kb_canon_dir_override(monkeypatch, tmp_path):
+    monkeypatch.delenv("KB_CANON_DIR", raising=False)
+    assert LN.NODES_DIR == LN.ROOT / "graph" / "nodes"
+    assert LN.EDGES_DIR == LN.ROOT / "graph" / "edges"
+    assert LN.canon_dirs() == (LN.NODES_DIR, LN.EDGES_DIR)
+    monkeypatch.setenv("KB_CANON_DIR", str(tmp_path))
+    assert LN.canon_dirs() == (tmp_path / "nodes", tmp_path / "edges")

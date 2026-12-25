@@ -15,13 +15,26 @@ from pathlib import Path
 
 from neo4j import GraphDatabase
 
+from provenance import stamp, canon_relpath, edge_record_key
+
 ROOT = Path(__file__).resolve().parent.parent
-NODES_DIR = ROOT / "graph" / "nodes"
-EDGES_DIR = ROOT / "graph" / "edges"
+_CANON = os.environ.get("KB_CANON_DIR")
+NODES_DIR = (Path(_CANON) / "nodes") if _CANON else ROOT / "graph" / "nodes"
+EDGES_DIR = (Path(_CANON) / "edges") if _CANON else ROOT / "graph" / "edges"
 URI = os.environ.get("NEO4J_URI", "bolt://127.0.0.1:7687")
 LABELS = ["Project", "Server", "Component", "Tech", "Pattern",
           "Dossier", "Finding", "Asset", "Runbook"]
 SAFE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+
+
+def canon_dirs():
+    """(nodes_dir, edges_dir) honouring KB_CANON_DIR at call time; the module
+    constants are the default (ROOT/graph/{nodes,edges})."""
+    override = os.environ.get("KB_CANON_DIR")
+    if override:
+        base = Path(override)
+        return base / "nodes", base / "edges"
+    return NODES_DIR, EDGES_DIR
 
 
 def read_jsonl(d: Path):
@@ -57,7 +70,9 @@ def main():
         nodes = 0
         ids = set()
         node_groups = {}          # exact label tuple -> [row, ...]
-        for fname, ln, o in read_jsonl(NODES_DIR):
+        nodes_dir, edges_dir = canon_dirs()
+        for fname, ln, o in read_jsonl(nodes_dir):
+            prov = stamp(canon_relpath(nodes_dir, fname, ROOT), ln, o["id"], o)
             labels = [l for l in o["labels"] if SAFE.fullmatch(l)]
             p = dict(o.get("props", {}))
             # joined lowercase token for camelCase names ("FooBar" -> "foobar"),
@@ -74,22 +89,28 @@ def main():
                 stxt=(f"{joined} {stxt}" if joined else stxt),
                 ev=json.dumps(o.get("evidence", []), ensure_ascii=False),
                 kind=labels[0],
+                src_file=prov["src_file"], src_line=prov["src_line"],
+                content_hash=prov["content_hash"], src_line_id=prov["src_line_id"],
             ))
             ids.add(o["id"])
             nodes += 1
         edge_groups = {}          # upper type -> [row, ...]
         edges = skipped = 0
-        for fname, ln, o in read_jsonl(EDGES_DIR):
+        for fname, ln, o in read_jsonl(edges_dir):
             if o["src"] not in ids or o["dst"] not in ids:
                 skipped += 1
                 continue
             t = o["type"].upper()
             assert SAFE.fullmatch(t), t
+            prov = stamp(canon_relpath(edges_dir, fname, ROOT), ln,
+                         edge_record_key(o["src"], o["type"], o["dst"]), o)
             edge_groups.setdefault(t, []).append(dict(
                 src=o["src"], dst=o["dst"],
                 props={k: (json.dumps(v, ensure_ascii=False) if isinstance(v, (list, dict)) else v)
                        for k, v in (o.get("props") or {}).items()},
-                ev=json.dumps(o.get("evidence", []), ensure_ascii=False)))
+                ev=json.dumps(o.get("evidence", []), ensure_ascii=False),
+                src_file=prov["src_file"], src_line=prov["src_line"],
+                content_hash=prov["content_hash"], src_line_id=prov["src_line_id"]))
             edges += 1
         with s.begin_transaction() as tx:
             CHUNK = 500
@@ -100,7 +121,9 @@ def main():
                         f"UNWIND $rows AS row CREATE (n:{label_part}:`KB:{labels[0]}`) "
                         f"SET n += row.props, n.id=row.id, n.confidence=row.conf, "
                         f"n.name=row.name, n.summary=row.summary, "
-                        f"n.search_txt=row.stxt, n.evidence=row.ev, n.kind=row.kind",
+                        f"n.search_txt=row.stxt, n.evidence=row.ev, n.kind=row.kind, "
+                        f"n.src_file=row.src_file, n.src_line=row.src_line, "
+                        f"n.content_hash=row.content_hash, n.src_line_id=row.src_line_id",
                         rows=rows[c0:c0 + CHUNK],
                     )
             for t, rows in edge_groups.items():
@@ -108,7 +131,9 @@ def main():
                     tx.run(
                         f"UNWIND $rows AS row MATCH (a {{id: row.src}}), (b {{id: row.dst}}) "
                         f"MERGE (a)-[r:`{t}`]->(b) "
-                        f"SET r += row.props, r.evidence = row.ev",
+                        f"SET r += row.props, r.evidence = row.ev, "
+                        f"r.src_file=row.src_file, r.src_line=row.src_line, "
+                        f"r.content_hash=row.content_hash, r.src_line_id=row.src_line_id",
                         rows=rows[c0:c0 + CHUNK],
                     )
         # fulltext for agents' keyword search
