@@ -10,6 +10,8 @@ Method: LG.rpc / LG.rpc_batch are replaced by a canned responder; the
 reference expectations come from verbatim copies of the legacy loops driven
 through the same canned data. Collapse = batch_calls counts.
 """
+import hashlib
+
 import pytest
 
 import embed as E
@@ -22,18 +24,52 @@ REL_TYPES = ["solves", "uses", "supersedes", "related_to", "documented_in",
              "depends_on", "discovered_in", "protected_by"]
 ERR_MSG = "canned boom"
 
+PROV_KEYS = ("src_line_id", "src_file", "src_line", "content_hash")
+# the reference loop must issue the same statement text as kb_mcp (WP6), because
+# the canned ERR warning embeds the statement prefix
+LEGACY_PROJ = "key, name, summary, labels, src_file, src_line, content_hash, src_line_id"
+
+
+def _row(key, name, summary, labels, src_file="graph/nodes/demo.jsonl", src_line=1,
+         extra=None):
+    """Canned store row carrying the four provenance fields (WP2/WP6)."""
+    chash = hashlib.sha256(f"{src_file}#{key}#{src_line}".encode("utf-8")).hexdigest()
+    row = {"key": key, "name": name, "summary": summary, "labels": labels,
+           "src_file": src_file, "src_line": src_line, "content_hash": chash,
+           "src_line_id": f"{src_file}#{key}@{chash[:16]}"}
+    if extra:
+        row.update(extra)
+    return row
+
+
+def _edge_row(t, side, other):
+    src_file = f"graph/edges/{t}.jsonl"
+    key = f"{t}|{side}|{other}"
+    chash = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    return {side: other, "key": key, "src_file": src_file, "src_line": 1,
+            "content_hash": chash, "src_line_id": f"{src_file}#{key}@{chash[:16]}"}
+
+
 ROWS = {
-    ("project", "search_txt", "w1"): [{"key": "p1", "name": "P one",
-                                       "summary": "s", "labels": ["Project"]}],
-    ("tech", "search_en", "w2"): [{"key": "t2", "name": "T two",
-                                   "summary": "s", "labels": ["Tech"]}],
+    ("project", "search_txt", "w1"): [_row("p1", "P one", "s", ["Project"], src_line=1)],
+    ("tech", "search_en", "w2"): [_row("t2", "T two", "s", ["Tech"], src_line=2)],
 }
-KN_ROWS = [{"key": "kn1", "name": "KN", "summary": "s", "labels": ["Pattern"],
-            "vdist": 0.1}]
-CONTAINS_ROWS = {("pattern", "w1"): [{"key": "c1", "name": "C one",
-                                      "summary": "s", "labels": ["Pattern"]}]}
+KN_ROWS = [_row("kn1", "KN", "s", ["Pattern"], src_line=3, extra={"vdist": 0.1})]
+CONTAINS_ROWS = {("pattern", "w1"): [_row("c1", "C one", "s", ["Pattern"], src_line=4)]}
 NEIGH_ROWS = {("solves", "out"): ["pattern:`p9`"],
               ("uses", "in"): ["tech:`t7`", "tech:`t8`"]}
+NODE_ROWS = {"pattern:`p1`": _row("pat:p1", "P one", "s", ["Pattern"], src_line=3,
+                                   extra={"props": {"name": "P one"},
+                                          "evidence": [{"src": "demo/x.py"}],
+                                          "confidence": "verified"})}
+
+
+def _ref_item(r):
+    row = r[0]
+    return {"id": row["key"], "label": (row.get("labels") or [None])[0],
+            "name": row.get("name"), "score": r[1] + r[2],
+            "snippet": str(row.get("summary") or "")[:140],
+            "provenance": {k: row.get(k) for k in PROV_KEYS}}
 STATS_COUNTS = {"project": 26, "tech": 65, "pattern": 645}
 STATS_CONF = {"project": [{"confidence": "verified", "count": 25},
                           {"confidence": "inferred", "count": 1}]}
@@ -55,6 +91,9 @@ class FakeStores:
 
     # ---- statement classification
     def _answer(self, stmt):
+        if stmt.startswith("SELECT * OMIT embedding FROM"):
+            rec = stmt.split("FROM ", 1)[1].strip().rstrip(";")
+            return "OK", ([NODE_ROWS[rec]] if rec in NODE_ROWS else [])
         if "vector::distance::knn" in stmt:
             return "OK", KN_ROWS
         if "@@" in stmt:
@@ -72,14 +111,18 @@ class FakeStores:
                     return "OK", rows
             return "OK", []
         for t in REL_TYPES:
-            if f"SELECT out FROM `{t}` WHERE in =" in stmt:
+            # projection-independent: matches both the legacy and the widened
+            # (WP6) direction-classified statements
+            if f"FROM `{t}` WHERE in =" in stmt:
                 if t in self.absent_rels:
                     return "ERR", f"query error: no table {t} :: {stmt[:160]}"
-                return "OK", [{"out": o} for o in NEIGH_ROWS.get((t, "out"), [])]
-            if f"SELECT in FROM `{t}` WHERE out =" in stmt:
+                return "OK", [_edge_row(t, "out", o)
+                              for o in NEIGH_ROWS.get((t, "out"), [])]
+            if f"FROM `{t}` WHERE out =" in stmt:
                 if t in self.absent_rels:
                     return "ERR", f"query error: no table {t} :: {stmt[:160]}"
-                return "OK", [{"in": i} for i in NEIGH_ROWS.get((t, "in"), [])]
+                return "OK", [_edge_row(t, "in", i)
+                              for i in NEIGH_ROWS.get((t, "in"), [])]
         for t, n in STATS_COUNTS.items():
             if stmt.startswith(f"SELECT count() FROM {t} GROUP ALL"):
                 return "OK", [{"count": n}]
@@ -141,7 +184,7 @@ def _legacy_search_rows():
         for col in ("search_txt", "search_en"):
             for w in WORDS2:
                 try:
-                    ft = LG.rpc(f"SELECT key, name, summary, labels FROM {tbl} "
+                    ft = LG.rpc(f"SELECT {LEGACY_PROJ} FROM {tbl} "
                                 f"WHERE {col} @@ {json_dumps(w)} LIMIT 10;")[0]["result"]
                     ok += 1
                     ft_hits += len(ft)
@@ -160,7 +203,7 @@ def _legacy_search_rows():
         for tbl in TABLES3:
             for w in WORDS2:
                 try:
-                    rows = LG.rpc(f"SELECT key, name, summary, labels FROM {tbl} "
+                    rows = LG.rpc(f"SELECT {LEGACY_PROJ} FROM {tbl} "
                                   f"WHERE string::lowercase(search_txt) CONTAINS "
                                   f"{json_dumps(w.lower())} LIMIT 10;")[0]["result"]
                     for rank, row in enumerate(rows):
@@ -171,7 +214,7 @@ def _legacy_search_rows():
                 except Exception as ex:
                     warnings.append(f"CONTAINS leg failed on {tbl}/{w}: {str(ex)[:100]}")
     vs = ",".join(f"{x:.6f}" for x in [0.1] * 768)
-    kn = LG.rpc(f"SELECT key, name, summary, labels, vector::distance::knn() AS vdist "
+    kn = LG.rpc(f"SELECT {LEGACY_PROJ}, vector::distance::knn() AS vdist "
                 f"FROM pattern WHERE embedding <|15,200|> [{vs}];")[0]["result"]
     for rank, row in enumerate(kn):
         k = row["key"]
@@ -243,9 +286,7 @@ def test_kb_search_parity_and_collapse(kb):
     kb()                                   # reference loop's own fake
     ranked, cu, _ = _legacy_search_rows()
     m, fake = kb()                         # fresh fake for the batched call
-    ref = [{"id": r[0]["key"], "label": (r[0].get("labels") or [None])[0],
-            "name": r[0].get("name"), "score": r[1] + r[2],
-            "snippet": str(r[0].get("summary") or "")[:140]} for r in ranked]
+    ref = [_ref_item(r) for r in ranked]
 
     res = m.kb_search("w1 w2")
     assert res["results"] == ref
@@ -264,9 +305,7 @@ def test_kb_search_err_warning_order_and_connfail_store_down(kb):
     ranked, cu, ref_warnings = _legacy_search_rows()
     res = m.kb_search("w1 w2")
     assert res["warnings"] == ref_warnings
-    ref = [{"id": r[0]["key"], "label": (r[0].get("labels") or [None])[0],
-            "name": r[0].get("name"), "score": r[1] + r[2],
-            "snippet": str(r[0].get("summary") or "")[:140]} for r in ranked]
+    ref = [_ref_item(r) for r in ranked]
     assert res["results"] == ref
 
     m2, fake2 = kb(conn_fail_batch=True)
@@ -307,3 +346,73 @@ def test_kb_stats_parity_and_collapse_and_store_down(kb):
     res2 = m2.kb_stats()
     assert res2 == {"error": "store_unavailable",
                     "hint": "tools/start-all.ps1 start (Windows) | tools/start-all.sh (Linux)"}
+
+
+# ------------------------------------------------- WP6 provenance (plan D7)
+
+def test_kb_search_items_carry_provenance(kb):
+    m, fake = kb()
+    res = m.kb_search("w1 w2")
+    assert res["results"]
+    for item in res["results"]:
+        assert set(item["provenance"]) == set(PROV_KEYS)
+        assert item["provenance"]["src_file"].startswith("graph/nodes/")
+        assert isinstance(item["provenance"]["src_line"], int)
+        assert len(item["provenance"]["content_hash"]) == 64
+        assert item["provenance"]["src_line_id"].startswith(item["provenance"]["src_file"])
+
+
+def test_kb_search_projections_select_the_four_fields(kb):
+    m, fake = kb()
+    m.kb_search("w1 w2")
+    stmts = [s for call in fake.batch_calls for s in call] + fake.rpc_stmts
+    legs = [s for s in stmts if "@@" in s or "CONTAINS" in s or "knn" in s]
+    assert legs
+    for s in legs:
+        for f in PROV_KEYS:
+            assert f in s, f"{f} missing from {s[:90]}"
+
+
+def test_kb_node_carries_the_four_fields_plus_a_provenance_object(kb):
+    m, fake = kb()
+    res = m.kb_node("pat:p1")
+    assert set(res["provenance"]) == set(PROV_KEYS)
+    for f in PROV_KEYS:
+        assert res[f] == res["provenance"][f]
+    assert "embedding" not in res
+    assert res["props"] == {"name": "P one"}
+
+
+def test_kb_node_not_found_and_store_down_shapes_unchanged(kb):
+    m, fake = kb()
+    assert m.kb_node("pat:no-such-node") == {"error": "not_found", "id": "pat:no-such-node"}
+    m2, fake2 = kb(conn_fail_batch=True)
+    assert m2.kb_node("pat:p1") == {"error": "store_unavailable",
+                                    "hint": "tools/start-all.ps1 start (Windows) | "
+                                            "tools/start-all.sh (Linux)"}
+
+
+def test_kb_neighbors_keeps_out_in_and_gains_sorted_edges(kb):
+    m, fake = kb()
+    res = m.kb_neighbors("pat:p1")
+    assert res["id"] == "pat:p1"
+    assert res["out"] == {"solves": ["pat:p9"]}
+    assert res["in"] == {"uses": ["tech:t7", "tech:t8"]}
+    edges = res["edges"]
+    assert [e["direction"] for e in edges] == ["in", "in", "out"]
+    keys = [(e["direction"], e["type"], e["src"], e["dst"]) for e in edges]
+    assert keys == sorted(keys)
+    for e in edges:
+        assert set(e) == {"type", "direction", "src", "dst", "provenance"}
+        assert set(e["provenance"]) == set(PROV_KEYS)
+        if e["direction"] == "out":
+            assert e["src"] == "pat:p1"
+        else:
+            assert e["dst"] == "pat:p1"
+
+
+def test_kb_neighbors_store_down_shape_unchanged(kb):
+    m, fake = kb(conn_fail_batch=True)
+    assert m.kb_neighbors("pat:p1") == {
+        "error": "store_unavailable",
+        "hint": "tools/start-all.ps1 start (Windows) | tools/start-all.sh (Linux)"}

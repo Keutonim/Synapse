@@ -6,7 +6,8 @@ exists. They are integration tests against the live loopback stores (SurrealDB
 
   kb_search   RU+EN parity with ask.py cmd_search (baseline captured in-process,
               RU never via shell argv -- analyst edge case 7)
-  kb_node     full props + evidence[] + confidence, equal to canon
+  kb_node     full props + evidence[] + confidence, equal to canon, plus the
+              four provenance fields and the top-level provenance object (D7)
   kb_neighbors in/out edges separated by direction and type (A1-corrected)
   kb_stats    counts == canon JSONL parsed counts (labels/confidence/edge-types)
   kb_neo      A13 read-only guard incl. newline/tab/CALL-with-writes bypasses
@@ -121,8 +122,10 @@ def test_kb_search_parity_with_ask(query, stores_up):
     got = [r["id"] for r in res["results"]]
     assert got == baseline, f"kb_search order/keys diverge from ask.py for {query!r}"
     for r in res["results"]:
-        assert set(r) >= {"id", "label", "name", "score", "snippet"}
+        assert set(r) >= {"id", "label", "name", "score", "snippet", "provenance"}
         assert isinstance(r["score"], (int, float))
+        assert set(r["provenance"]) == {"src_line_id", "src_file", "src_line",
+                                        "content_hash"}
     assert isinstance(res["contains_used"], bool)
 
 
@@ -146,6 +149,13 @@ def test_kb_node_full_props_evidence_confidence(canon, stores_up):
     assert res["evidence"] == node.get("evidence", [])
     assert res["confidence"] == node.get("confidence", "verified")
     assert "embedding" not in res
+    # D7: the row carries the four fields and a uniform provenance object;
+    # the row is otherwise unchanged, so the canon comparison above still holds
+    assert set(res["provenance"]) == {"src_line_id", "src_file", "src_line",
+                                      "content_hash"}
+    for f in ("src_file", "src_line", "content_hash", "src_line_id"):
+        assert res[f] == res["provenance"][f]
+    assert res["src_line_id"].startswith(f"{res['src_file']}#{node['id']}@")
 
 
 def test_kb_node_not_found(stores_up):
@@ -175,6 +185,13 @@ def test_kb_neighbors_directions_and_types(canon, stores_up):
     assert {t: sorted(v) for t, v in res["in"].items()} == \
            {t: sorted(v) for t, v in exp_in.items()}
     assert exp_out and exp_in, "fixture node must have both directions"
+    # D7: the new sibling key; out/in above must stay exactly as they were
+    keys = [(e["direction"], e["type"], e["src"], e["dst"]) for e in res["edges"]]
+    assert keys == sorted(keys)
+    for e in res["edges"]:
+        assert set(e) == {"type", "direction", "src", "dst", "provenance"}
+        assert set(e["provenance"]) == {"src_line_id", "src_file", "src_line",
+                                        "content_hash"}
 
 
 # ---------------------------------------------------------------- kb_stats

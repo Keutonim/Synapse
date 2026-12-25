@@ -48,6 +48,17 @@ TABLES = list(LG.TABLE.values())
 STORE_DOWN = {"error": "store_unavailable",
               "hint": "tools/start-all.ps1 start (Windows) | tools/start-all.sh (Linux)"}
 
+# D7: the four stored provenance fields and the widened projections
+PROV_KEYS = ("src_line_id", "src_file", "src_line", "content_hash")
+SEARCH_PROJ = "key, name, summary, labels, src_file, src_line, content_hash, src_line_id"
+NEIGH_PROJ = "key, src_file, src_line, content_hash, src_line_id"
+
+
+def _prov(row: dict) -> dict:
+    """Uniform provenance object: exactly the four keys (D7)."""
+    return {"src_line_id": row.get("src_line_id"), "src_file": row.get("src_file"),
+            "src_line": row.get("src_line"), "content_hash": row.get("content_hash")}
+
 mcp = FastMCP("kb-mcp")
 
 # reverse of load_graph._PREFIX_TABLE, first prefix wins (asset/domain -> asset)
@@ -130,8 +141,10 @@ def kb_search(text: str, limit: int = 12) -> dict:
 
     Ports ask.py cmd_search. When BM25 finds nothing (kb_ru stemming is unstable
     on some forms, e.g. «заявка»), retries with case-insensitive CONTAINS and
-    sets contains_used. Returns {results: [{id,label,name,score,snippet}],
-    contains_used, warnings}; store down -> {error: store_unavailable, hint}.
+    sets contains_used. Returns {results: [{id,label,name,score,snippet,provenance}],
+    contains_used, warnings}; every item carries provenance =
+    {src_line_id, src_file, src_line, content_hash} (the canon line it came
+    from). store down -> {error: store_unavailable, hint}.
     """
     words = list(dict.fromkeys(clean_query(text).split()))[:6]
     scores: dict[str, list] = {}
@@ -146,7 +159,7 @@ def kb_search(text: str, limit: int = 12) -> dict:
     for tbl in TABLES:
         for col in ("search_txt", "search_en"):
             for w in words:
-                legs.append((tbl, w, f"SELECT key, name, summary, labels FROM {tbl} "
+                legs.append((tbl, w, f"SELECT {SEARCH_PROJ} FROM {tbl} "
                                      f"WHERE {col} @@ {json.dumps(w)} LIMIT 10;"))
     try:
         results = LG.rpc_batch([q for _tbl, _w, q in legs], tolerate=True)
@@ -173,7 +186,7 @@ def kb_search(text: str, limit: int = 12) -> dict:
         legs = []
         for tbl in TABLES:
             for w in words:
-                legs.append((tbl, w, f"SELECT key, name, summary, labels FROM {tbl} "
+                legs.append((tbl, w, f"SELECT {SEARCH_PROJ} FROM {tbl} "
                                      f"WHERE string::lowercase(search_txt) CONTAINS "
                                      f"{json.dumps(w.lower())} LIMIT 10;"))
         try:
@@ -195,7 +208,7 @@ def kb_search(text: str, limit: int = 12) -> dict:
         q_prefix, _ = E.prefixes(E.MODEL)
         vec = E.embed(q_prefix + text)
         vs = ",".join(f"{x:.6f}" for x in vec)
-        kn = LG.rpc(f"SELECT key, name, summary, labels, vector::distance::knn() AS vdist "
+        kn = LG.rpc(f"SELECT {SEARCH_PROJ}, vector::distance::knn() AS vdist "
                     f"FROM pattern WHERE embedding <|15,200|> [{vs}];")[0]["result"]
         for rank, row in enumerate(kn):
             k = row["key"]
@@ -213,6 +226,7 @@ def kb_search(text: str, limit: int = 12) -> dict:
             "name": row.get("name"),
             "score": sft + svn,
             "snippet": str(row.get("summary") or "")[:140],
+            "provenance": _prov(row),
         })
     return {"results": results, "contains_used": contains_used, "warnings": warnings}
 
@@ -222,8 +236,10 @@ def kb_node(id: str) -> dict:
     """Full canonical record by prefixed id (e.g. 'pat:demo-hwid-guard').
 
     Returns the store row without the embedding vector: key, labels, props,
-    evidence[], confidence, name, summary. Missing -> {error: not_found};
-    store down -> {error: store_unavailable, hint}.
+    evidence[], confidence, name, summary plus the four provenance fields
+    (src_file, src_line, content_hash, src_line_id) and a top-level
+    provenance object with exactly those four keys. Missing ->
+    {error: not_found}; store down -> {error: store_unavailable, hint}.
     """
     try:
         rec = LG.rid(id)
@@ -237,7 +253,9 @@ def kb_node(id: str) -> dict:
         return {"error": "query_error", "detail": str(ex)[:300]}
     if not rows:
         return {"error": "not_found", "id": id}
-    return rows[0]
+    row = dict(rows[0])
+    row["provenance"] = _prov(row)
+    return row
 
 
 @mcp.tool()
@@ -246,7 +264,9 @@ def kb_neighbors(id: str) -> dict:
 
     Direction is classified server-side (Surreal record-id equality), never by
     client-side string comparison. Returns {id, out: {type: [ids]}, in: {type:
-    [ids]}} with canonical prefixed ids; store down -> store_unavailable.
+    [ids]}, edges: [{type, direction, src, dst, provenance}]} with canonical
+    prefixed ids; edges is sorted by (direction, type, src, dst) and each
+    entry carries the edge's provenance object. store down -> store_unavailable.
     """
     try:
         rec = str(LG.rid(id))
@@ -254,14 +274,15 @@ def kb_neighbors(id: str) -> dict:
         return {"error": "invalid_id", "detail": str(ex)[:200]}
     out: dict[str, list[str]] = {}
     ins: dict[str, list[str]] = {}
+    edges: list[dict] = []
     ok = conn_fail = 0
     # A3+: the 24 direction-classified statements (12 rel types x in/out,
     # server-side WHERE in/out = rec kept verbatim) ride ONE tolerate batch;
     # walk order == legacy loop order -> identical dedupe inputs and counters.
     legs = []
     for t in REL_TYPES:
-        legs.append((t, "out", f"SELECT out FROM `{t}` WHERE in = {rec};"))
-        legs.append((t, "in", f"SELECT in FROM `{t}` WHERE out = {rec};"))
+        legs.append((t, "out", f"SELECT {NEIGH_PROJ}, out FROM `{t}` WHERE in = {rec};"))
+        legs.append((t, "in", f"SELECT {NEIGH_PROJ}, in FROM `{t}` WHERE out = {rec};"))
     try:
         results = LG.rpc_batch([q for _t, _side, q in legs], tolerate=True)
     except Exception as ex:
@@ -272,15 +293,27 @@ def kb_neighbors(id: str) -> dict:
             for e in payload:
                 other = _canon_id(str(e.get(side)))
                 (out if side == "out" else ins).setdefault(t, []).append(other)
+                edges.append({"type": t, "direction": side,
+                              "src": id if side == "out" else other,
+                              "dst": other if side == "out" else id,
+                              "provenance": _prov(e)})
         elif status == "ERR":
             continue  # relation table absent yet (ask.py parity)
         else:
             conn_fail += 1
     if ok == 0 and conn_fail > 0:
         return dict(STORE_DOWN)
+    uniq, seen = [], set()
+    for e in sorted(edges, key=lambda x: (x["direction"], x["type"], x["src"], x["dst"])):
+        k = (e["direction"], e["type"], e["src"], e["dst"])
+        if k in seen:
+            continue
+        seen.add(k)
+        uniq.append(e)
     return {"id": id,
             "out": {t: sorted(set(v)) for t, v in out.items()},
-            "in": {t: sorted(set(v)) for t, v in ins.items()}}
+            "in": {t: sorted(set(v)) for t, v in ins.items()},
+            "edges": uniq}
 
 
 @mcp.tool()
