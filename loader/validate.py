@@ -8,14 +8,17 @@ Checks:
  3. ID namespace: every id has a `kind:` prefix from the allowed set.
 """
 import json
+import os
 import re
 import sys
 from pathlib import Path
 from collections import Counter
 
 ROOT = Path(__file__).resolve().parent.parent
-NODES = ROOT / "graph" / "nodes"
-EDLES = ROOT / "graph" / "edges"
+# KB_CANON_DIR (D9): the gate must read the same canon root as the loaders.
+_CANON = os.environ.get("KB_CANON_DIR")
+NODES = (Path(_CANON) / "nodes") if _CANON else ROOT / "graph" / "nodes"
+EDLES = (Path(_CANON) / "edges") if _CANON else ROOT / "graph" / "edges"
 
 ALLOWED_LABELS = {
     "Project", "Server", "Component", "Tech", "Pattern",

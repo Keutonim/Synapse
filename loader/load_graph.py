@@ -17,12 +17,14 @@ import sys
 from pathlib import Path
 
 from surreal_client import rpc_batch, rpc_single
+from provenance import stamp, canon_relpath, edge_record_key
 
 ROOT = Path(__file__).resolve().parent.parent
-NODES_DIR = ROOT / "graph" / "nodes"
-EDGES_DIR = ROOT / "graph" / "edges"
+_CANON = os.environ.get("KB_CANON_DIR")
+NODES_DIR = (Path(_CANON) / "nodes") if _CANON else ROOT / "graph" / "nodes"
+EDGES_DIR = (Path(_CANON) / "edges") if _CANON else ROOT / "graph" / "edges"
 URL = os.environ.get("SURREAL_URL", "http://127.0.0.1:8123")
-NS, DB = "kb", "kg"
+NS, DB = "kb", os.environ.get("KB_DB", "kg")
 LABELS = ["Project", "Server", "Component", "Tech", "Pattern",
           "Dossier", "Finding", "Asset", "Runbook"]
 TABLE = {l: l.lower() for l in LABELS}
@@ -72,6 +74,16 @@ def files_for(d: Path):
     return sorted(p for p in d.glob("*.jsonl") if p.name != "core.jsonl")
 
 
+def canon_dirs():
+    """(nodes_dir, edges_dir) honouring KB_CANON_DIR at call time; the module
+    constants are the default (ROOT/graph/{nodes,edges})."""
+    override = os.environ.get("KB_CANON_DIR")
+    if override:
+        base = Path(override)
+        return base / "nodes", base / "edges"
+    return NODES_DIR, EDGES_DIR
+
+
 def read_jsonl(d: Path):
     for f in files_for(d):
         for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
@@ -112,8 +124,8 @@ def search_text(labels, p):
 
 
 def schema():
-    rpc("DEFINE NAMESPACE OVERWRITE kb;"
-        "DEFINE DATABASE OVERWRITE kg;")
+    rpc(f"DEFINE NAMESPACE OVERWRITE {NS};"
+        f"DEFINE DATABASE OVERWRITE {DB};")
     rpc("""
     DEFINE ANALYZER OVERWRITE kb_ru TOKENIZERS BLANK, CAMEL, CLASS, PUNCT FILTERS LOWERCASE, SNOWBALL(RUSSIAN);
     DEFINE ANALYZER OVERWRITE kb_en TOKENIZERS BLANK, CAMEL, CLASS, PUNCT FILTERS LOWERCASE, SNOWBALL(ENGLISH);
@@ -133,6 +145,10 @@ def schema():
         DEFINE FIELD OVERWRITE summary    ON {t} TYPE option<string>;
         DEFINE FIELD OVERWRITE search_txt ON {t} TYPE string DEFAULT '';
         DEFINE FIELD OVERWRITE search_en ON {t} TYPE string DEFAULT '';
+        DEFINE FIELD OVERWRITE src_file     ON {t} TYPE option<string>;
+        DEFINE FIELD OVERWRITE src_line     ON {t} TYPE option<int>;
+        DEFINE FIELD OVERWRITE content_hash ON {t} TYPE option<string>;
+        DEFINE FIELD OVERWRITE src_line_id  ON {t} TYPE option<string>;
         DEFINE INDEX OVERWRITE {t}_uid  ON {t} FIELDS key UNIQUE;
         REMOVE INDEX IF EXISTS {t}_ft ON {t};
         REMOVE INDEX IF EXISTS {t}_ft2 ON {t};
@@ -145,7 +161,7 @@ def schema():
     """)
 
 
-def upsert_node(o):
+def upsert_node(o, prov):
     labels = o["labels"]
     p = dict(o.get("props", {}))
     for label in labels:
@@ -156,7 +172,8 @@ def upsert_node(o):
             evidence=o.get("evidence", []),
             props=p, name=p.get("name"), summary=p.get("summary"),
             search_txt=search_text(labels, p),
-            search_en=search_text(labels, p))
+            search_en=search_text(labels, p),
+            **prov)
         content = {k: v for k, v in content.items() if v is not None}
         # record id taken from node id's key part; table per label
         kind, _, key = o["id"].partition(":")
@@ -172,8 +189,14 @@ def edge_key(o):
     return hashlib.sha1(raw.encode()).hexdigest()[:32]
 
 
-def relate(o, known_tables):
-    t = o["type"].lower()
+def rel_table(o) -> str:
+    """Relation table name for an edge record (lowercased type) - the single
+    derivation shared by relate(), main() and reconcile.py (D-4)."""
+    return o["type"].lower()
+
+
+def relate(o, known_tables, prov):
+    t = rel_table(o)
     if t not in known_tables:
         rpc(f"""
         DEFINE TABLE OVERWRITE {t} SCHEMAFULL TYPE RELATION;
@@ -181,13 +204,18 @@ def relate(o, known_tables):
         DEFINE FIELD OVERWRITE evidence  ON {t} TYPE array DEFAULT [];
         DEFINE FIELD OVERWRITE evidence.* ON {t} TYPE object FLEXIBLE;
         DEFINE FIELD OVERWRITE props     ON {t} TYPE object FLEXIBLE DEFAULT {{}};
+        DEFINE FIELD OVERWRITE src_file     ON {t} TYPE option<string>;
+        DEFINE FIELD OVERWRITE src_line     ON {t} TYPE option<int>;
+        DEFINE FIELD OVERWRITE content_hash ON {t} TYPE option<string>;
+        DEFINE FIELD OVERWRITE src_line_id  ON {t} TYPE option<string>;
         DEFINE INDEX OVERWRITE {t}_uid ON {t} FIELDS key UNIQUE;
         """)
         known_tables.add(t)
     # OR UPDATE: re-RELATE of the deterministic edge id on every rebuild would otherwise
     # warn per edge ("updated an existing record instead of creating"; Surreal 3.2 deprecation)
     rpc(f"RELATE OR UPDATE {rid(o['src'])}->{t}:`{edge_key(o)}`->{rid(o['dst'])} "
-        f"CONTENT {esc(dict(key=edge_key(o), evidence=o.get('evidence', []), props=o.get('props', {})))};")
+        f"CONTENT {esc(dict(key=edge_key(o), evidence=o.get('evidence', []),
+                            props=o.get('props', {}), **prov))};")
 
 
 def schema_search():
@@ -271,20 +299,24 @@ def purge(node_ids, edge_keys_by_table, rel_tables):
 
 def main():
     schema()
+    nodes_dir, edges_dir = canon_dirs()
     n = e = 0
     ids = set()
-    for fname, ln, o in read_jsonl(NODES_DIR):
-        upsert_node(o)
+    for fname, ln, o in read_jsonl(nodes_dir):
+        prov = stamp(canon_relpath(nodes_dir, fname, ROOT), ln, o["id"], o)
+        upsert_node(o, prov)
         ids.add(o["id"])
         n += 1
     rel_tables = set()
     edge_keys = {}
-    for fname, ln, o in read_jsonl(EDGES_DIR):
+    for fname, ln, o in read_jsonl(edges_dir):
         if o["src"] not in ids or o["dst"] not in ids:
             print(f"  SKIP {fname}:{ln} dangling {o['src']}-[{o['type']}]->{o['dst']}", file=sys.stderr)
             continue
-        relate(o, rel_tables)
-        edge_keys.setdefault(o["type"].lower(), set()).add(edge_key(o))
+        triple = edge_record_key(o["src"], o["type"], o["dst"])
+        prov = stamp(canon_relpath(edges_dir, fname, ROOT), ln, triple, o)
+        relate(o, rel_tables, prov)
+        edge_keys.setdefault(rel_table(o), set()).add(edge_key(o))
         e += 1
     purge(ids, edge_keys, rel_tables)
     schema_search()
