@@ -1,0 +1,3 @@
+{"id": "pat:fixture-a", "labels": ["Pattern"], "props": {"name": "Fixture A", "kind": "backend", "summary": "привязка лицензии к устройству", "problem": "fixture problem", "solution": "fixture solution"}, "evidence": [{"src": "demo/fixture/a.py"}], "confidence": "verified"}
+{"id": "tech:fixture-b", "labels": ["Tech"], "props": {"name": "Fixture B", "category": "db", "summary": "original summary"}, "evidence": [{"src": "demo/fixture/b.py"}], "confidence": "verified"}
+{"id": "proj:fixture-c", "labels": ["Project"], "props": {"name": "Fixture C", "caveats": "dropped in v2"}, "evidence": [{"src": "demo/fixture/c.py"}], "confidence": "verified"}

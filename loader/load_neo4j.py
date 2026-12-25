@@ -16,6 +16,7 @@ from pathlib import Path
 from neo4j import GraphDatabase
 
 from provenance import stamp, canon_relpath, edge_record_key
+from failpoints import failpoint
 
 ROOT = Path(__file__).resolve().parent.parent
 _CANON = os.environ.get("KB_CANON_DIR")
@@ -59,6 +60,7 @@ def main():
         # wipe previous import (all our labels)
         for l in LABELS:
             s.run(f"MATCH (n:`{l}`) DETACH DELETE n")
+        failpoint("neo4j-after-wipe")
         for l in LABELS:
             s.run(f"CREATE CONSTRAINT unique_{l.lower()}_id IF NOT EXISTS "
                   f"FOR (n:`{l}`) REQUIRE n.id IS UNIQUE")

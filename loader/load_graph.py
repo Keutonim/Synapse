@@ -18,6 +18,7 @@ from pathlib import Path
 
 from surreal_client import rpc_batch, rpc_single
 from provenance import stamp, canon_relpath, edge_record_key
+from failpoints import failpoint
 
 ROOT = Path(__file__).resolve().parent.parent
 _CANON = os.environ.get("KB_CANON_DIR")
@@ -318,6 +319,7 @@ def main():
         relate(o, rel_tables, prov)
         edge_keys.setdefault(rel_table(o), set()).add(edge_key(o))
         e += 1
+    failpoint("before-purge")
     purge(ids, edge_keys, rel_tables)
     schema_search()
     print(f"loaded nodes={n} edges={e} edge_types={sorted(rel_tables)}")

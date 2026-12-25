@@ -1,0 +1,3 @@
+{"src": "proj:fixture-c", "type": "USES", "dst": "tech:fixture-b", "evidence": [{"src": "demo/fixture/e1.py"}], "confidence": "verified"}
+{"src": "tech:fixture-b", "type": "IMPLEMENTED_BY", "dst": "proj:fixture-c", "evidence": [{"src": "demo/fixture/e3.py"}], "confidence": "verified"}
+{"src": "pat:fixture-d", "type": "SOLVES", "dst": "tech:fixture-b", "evidence": [{"src": "demo/fixture/e4.py"}], "confidence": "verified"}

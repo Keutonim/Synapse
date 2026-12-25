@@ -1,0 +1,3 @@
+{"id": "tech:fixture-b", "labels": ["Tech"], "props": {"name": "Fixture B", "category": "db", "summary": "edited in v2"}, "evidence": [{"src": "demo/fixture/b.py"}], "confidence": "verified"}
+{"id": "proj:fixture-c", "labels": ["Project"], "props": {"name": "Fixture C"}, "evidence": [{"src": "demo/fixture/c.py"}], "confidence": "verified"}
+{"id": "pat:fixture-d", "labels": ["Pattern"], "props": {"name": "Fixture D", "kind": "backend"}, "evidence": [{"src": "demo/fixture/d.py"}], "confidence": "verified"}
