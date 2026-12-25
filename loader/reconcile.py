@@ -342,16 +342,27 @@ def _delete_surreal(client, surreal):
 
 
 def _delete_neo4j(driver, neo):
+    """Destructive leg, scoped to the loader's own labels (D4 §3, F-1).
+
+    Both statements carry the label predicate, so an unrelated graph in the same
+    database that happens to use the same id value (or the same id triple) is
+    never touched - only nodes and relationships the loader owns.
+    """
+    import load_neo4j as LN
+    labels = list(LN.LABELS)
     rows_e = [{"src": e["src"], "type": e["type"], "dst": e["dst"]} for e in neo["orphan_edges"]]
     rows_n = [{"id": e["id"]} for e in neo["orphan_nodes"]]
     with driver.session(database="neo4j") as s:
         for c0 in range(0, len(rows_e), LG.PURGE_CHUNK):
             s.run("UNWIND $rows AS row MATCH (a {id: row.src}), (b {id: row.dst}) "
+                  "WHERE any(l IN labels(a) WHERE l IN $labels) "
+                  "AND any(l IN labels(b) WHERE l IN $labels) "
                   "MATCH (a)-[r]->(b) WHERE type(r) = row.type DELETE r",
-                  rows=rows_e[c0:c0 + LG.PURGE_CHUNK])
+                  rows=rows_e[c0:c0 + LG.PURGE_CHUNK], labels=labels)
         for c0 in range(0, len(rows_n), LG.PURGE_CHUNK):
-            s.run("UNWIND $rows AS row MATCH (n {id: row.id}) DETACH DELETE n",
-                  rows=rows_n[c0:c0 + LG.PURGE_CHUNK])
+            s.run("UNWIND $rows AS row MATCH (n {id: row.id}) "
+                  "WHERE any(l IN labels(n) WHERE l IN $labels) DETACH DELETE n",
+                  rows=rows_n[c0:c0 + LG.PURGE_CHUNK], labels=labels)
 
 
 def reconcile(store="all", apply=False, client=None, driver=None, model=None):

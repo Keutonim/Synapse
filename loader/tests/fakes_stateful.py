@@ -298,12 +298,22 @@ class FakeSession:
 
 
 class FakeDriver:
-    """In-memory Neo4j: nodes[id] = props, edges[(src, TYPE, dst)] = props."""
+    """In-memory Neo4j: nodes[id] = props, edges[(src, TYPE, dst)] = props.
+
+    foreign_nodes / foreign_edges hold instances that are NOT keyed by the id
+    dict - they exist so a test can represent a node or relationship whose id
+    property (or id triple) COLLIDES with a loader-owned one. The delete
+    branches evaluate the statement's label predicate generically over both
+    collections, so an unscoped `MATCH (n {id: ...}) DETACH DELETE n` deletes
+    the colliding foreign instance while the label-scoped form does not.
+    """
 
     def __init__(self):
         self.nodes = {}
         self.node_labels = {}
         self.edges = {}
+        self.foreign_nodes = {}
+        self.foreign_edges = {}
         self.statements = []
         self.commits = 0
 
@@ -328,16 +338,21 @@ class FakeDriver:
         self.statements.append(query)
         q = " ".join(query.split())
         rows = kw.get("rows") or []
+        labels = kw.get("labels") or []
+        # a delete statement that carries the label predicate is scoped to the
+        # loader's own labels; one without it matches every node with that id
+        scoped = "labels(" in q
+        wanted = labels if scoped else None
         if "UNWIND $rows AS row CREATE" in q:
             clause = re.search(r"CREATE \(n:(.*?)\) SET", q).group(1)
-            labels = re.findall(r"`([^`]*)`", clause)
+            created_labels = re.findall(r"`([^`]*)`", clause)
             for row in rows:
                 props = dict(row.get("props") or {})
                 for src_key, dst_key in NODE_KEYMAP.items():
                     if src_key in row:
                         props[dst_key] = row[src_key]
                 self.nodes[row["id"]] = props
-                self.node_labels[row["id"]] = labels
+                self.node_labels[row["id"]] = created_labels
             return []
         if "MERGE (a)-[r:" in q and "UNWIND" in q:
             etype = re.search(r"MERGE \(a\)-\[r:`([^`]*)`\]->\(b\)", q).group(1)
@@ -352,11 +367,11 @@ class FakeDriver:
             return []
         if "DELETE r" in q and "UNWIND" in q:
             for row in rows:
-                self.edges.pop((row["src"], row["type"], row["dst"]), None)
+                self._drop_edge(row["src"], row["type"], row["dst"], wanted)
             return []
         if "DETACH DELETE n" in q and "UNWIND" in q:
             for row in rows:
-                self._drop_node(row["id"])
+                self._drop_node_by_id(row["id"], wanted)
             return []
         if q.startswith("MATCH (n:`") and "DETACH DELETE n" in q:
             label = re.search(r"MATCH \(n:`([^`]*)`\)", q).group(1)
@@ -366,13 +381,12 @@ class FakeDriver:
         if (q.startswith("CREATE CONSTRAINT") or q.startswith("CREATE FULLTEXT INDEX")
                 or q.startswith("CALL db.awaitIndex")):
             return []
-        labels = kw.get("labels") or []
         if q.startswith("MATCH (n) WHERE"):
             out = []
-            for nid, props in self.nodes.items():
-                if not any(l in labels for l in self.node_labels.get(nid, [])):
+            for props, labels_of in self._all_nodes():
+                if not any(l in labels for l in labels_of):
                     continue
-                ctx = {"props": dict(props), "labels": list(self.node_labels.get(nid, [])),
+                ctx = {"props": dict(props), "labels": list(labels_of),
                        "type": None, "vars": {"n": props}}
                 out.append(self._project(q, ctx))
             return out
@@ -386,14 +400,60 @@ class FakeDriver:
                        "vars": {"a": self.nodes.get(src, {}), "b": self.nodes.get(dst, {}),
                                 "r": props}}
                 out.append(self._project(q, ctx))
+            for rec in self.foreign_edges.values():
+                if not (any(l in labels for l in rec["src_labels"])
+                        and any(l in labels for l in rec["dst_labels"])):
+                    continue
+                ctx = {"props": dict(rec["props"]), "labels": None, "type": rec["type"],
+                       "vars": {"a": {"id": rec["src"]}, "b": {"id": rec["dst"]},
+                                "r": rec["props"]}}
+                out.append(self._project(q, ctx))
             return out
         raise StmtError(f"unsupported neo4j statement :: {q[:160]}")
+
+    def _all_nodes(self):
+        for nid, props in self.nodes.items():
+            yield props, self.node_labels.get(nid, [])
+        for rec in self.foreign_nodes.values():
+            yield rec["props"], rec["labels"]
+
+    @staticmethod
+    def _owned(labels_of, wanted):
+        """True when the instance is in scope: no predicate -> everything;
+        a predicate -> at least one of its labels is wanted."""
+        return wanted is None or any(l in wanted for l in labels_of)
 
     def _drop_node(self, nid):
         self.nodes.pop(nid, None)
         self.node_labels.pop(nid, None)
         for key in [k for k in self.edges if nid in (k[0], k[2])]:
             del self.edges[key]
+
+    def _drop_node_by_id(self, nid, wanted=None):
+        """DETACH DELETE every node whose id property matches, restricted to the
+        wanted labels when the statement carried the label predicate."""
+        if nid in self.nodes and self._owned(self.node_labels.get(nid, []), wanted):
+            self._drop_node(nid)
+        for key in [k for k, rec in self.foreign_nodes.items()
+                    if rec["props"].get("id") == nid and self._owned(rec["labels"], wanted)]:
+            del self.foreign_nodes[key]
+            for ekey in [k for k, rec in self.foreign_edges.items()
+                         if nid in (rec["src"], rec["dst"])]:
+                del self.foreign_edges[ekey]
+
+    def _drop_edge(self, src, etype, dst, wanted=None):
+        triple = (src, etype, dst)
+        if triple in self.edges and (
+                wanted is None
+                or (self._owned(self.node_labels.get(src, []), wanted)
+                    and self._owned(self.node_labels.get(dst, []), wanted))):
+            del self.edges[triple]
+        for key in [k for k, rec in self.foreign_edges.items()
+                    if (rec["src"], rec["type"], rec["dst"]) == triple
+                    and (wanted is None
+                         or (self._owned(rec["src_labels"], wanted)
+                             and self._owned(rec["dst_labels"], wanted)))]:
+            del self.foreign_edges[key]
 
 
 # ------------------------------------------------------------------ D-5 embed

@@ -215,6 +215,36 @@ def test_neo4j_apply_leg_on_a_seeded_fake(monkeypatch, tmp_path):
     assert R.exit_code(again) == 0
 
 
+def test_neo4j_apply_never_touches_foreign_labels(monkeypatch, tmp_path):
+    """F-1: the destructive Neo4j leg must be scoped to the loader's own labels.
+
+    A foreign node / relationship in the same database that happens to carry the
+    same id property (or the same id triple) as an orphan must survive --apply.
+    """
+    fs, fd, root = prepare(monkeypatch, tmp_path, *canon_v2_objects())
+    load_both()
+    fake_embed_stage(fs)
+    fd.nodes["pat:seeded-orphan"] = {"id": "pat:seeded-orphan", "confidence": "verified"}
+    fd.node_labels["pat:seeded-orphan"] = ["Pattern", "KB:Pattern"]
+    fd.edges[("pat:fixture-d", "SEEDED", "tech:fixture-b")] = {"evidence": "[]"}
+    # foreign instances that COLLIDE with the orphans above
+    fd.foreign_nodes["f-node"] = {"props": {"id": "pat:seeded-orphan"},
+                                  "labels": ["Foreign"]}
+    fd.foreign_edges["f-edge"] = {"src": "pat:fixture-d", "type": "SEEDED",
+                                  "dst": "tech:fixture-b", "props": {"evidence": "[]"},
+                                  "src_labels": ["Foreign"], "dst_labels": ["Foreign"]}
+
+    dry = R.reconcile(store="neo4j", driver=fd, model=MODEL)
+    assert [e["id"] for e in dry["neo4j"]["orphan_nodes"]] == ["pat:seeded-orphan"]
+    assert [e["type"] for e in dry["neo4j"]["orphan_edges"]] == ["SEEDED"]
+
+    R.reconcile(store="neo4j", apply=True, driver=fd, model=MODEL)
+    assert "pat:seeded-orphan" not in fd.nodes
+    assert ("pat:fixture-d", "SEEDED", "tech:fixture-b") not in fd.edges
+    assert "f-node" in fd.foreign_nodes     # same id, foreign labels: untouched
+    assert "f-edge" in fd.foreign_edges     # same triple, foreign endpoints: untouched
+
+
 # ------------------------------------------------------------------ 8
 
 def test_g1_refuses_when_a_table_with_orphans_also_has_misplaced_rows(monkeypatch, tmp_path):
