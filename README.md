@@ -82,6 +82,18 @@ uv run python reconcile.py [--apply] [--store all|surreal|neo4j] [--json FILE] [
   derivation guard fires, nothing is deleted anywhere and the run exits `2`. Exit codes: `0` no
   differences, `1` differences found, `2` usage/connection error or a guard refusal under
   `--apply`. `stale`, `missing` and `misplaced` are reported only — their remedy is a rebuild.
+- The destructive leg is scoped to what the loader owns: on SurrealDB the nine node tables plus the
+  relation tables that pass the ownership predicate `_is_loader_relation_table()` (loader relation
+  schema **and** the `{table}_uid` unique index, read from `INFO FOR TABLE <table>`); on Neo4j the
+  reads and deletes carry the loader's label predicate. A foreign table, node or relationship is
+  never read, so it can never be classified as an orphan or deleted.
+- **Fail-safe caveat:** the Surreal predicate is schema-based and has been verified only against the
+  test fake. On a real store whose `INFO FOR TABLE` shape differs from the loader's DDL it returns
+  `False` for every relation table: nothing is deleted in relation tables (fail-safe), but the
+  legitimately-emptied-table cleanup stops silently and every canon relation edge is reported as
+  `missing` although it is present. Confirm the predicate against the real server first.
+- **Standing rule:** `reconcile.py --apply` must never be executed against the owner's live
+  SurrealDB or Neo4j stores; dry-run is the default.
 
 `KB_FAILPOINT` is a **test-only** crash-injection variable (`loader/failpoints.py`): it is inert
 unless it equals a failpoint name and must never be set in a real run.

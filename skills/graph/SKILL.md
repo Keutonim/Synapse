@@ -203,6 +203,25 @@ kb_neo        {"cypher": "MATCH (a)-[r:SOLVES]->(b) RETURN a.id AS src, b.id AS 
 6. Reconciliation check (from `loader/`): `uv run python reconcile.py` — canon-driven, dry-run by
    default; it reports orphans, stale, missing and misplaced rows. `--apply` removes orphans only.
 
+**Scope of `--apply` and its fail-safe caveat.** The destructive leg can only reach what the loader
+created: on SurrealDB the nine node tables plus the relation tables that pass the ownership predicate
+`_is_loader_relation_table()` (the table must declare `key`, `evidence`, `props`, `src_file`,
+`src_line`, `content_hash`, `src_line_id` **and** its `{table}_uid` unique index, both read from
+`INFO FOR TABLE <table>`); on Neo4j the reads and the deletes carry the loader's label predicate
+(`WHERE any(l IN labels(n) WHERE l IN $labels)`). A foreign table, node or relationship is never read,
+so it can never be classified as an orphan and never enters a delete batch.
+
+The Surreal predicate is *schema-based* and has been verified only against the in-memory test fake.
+On a real store whose `INFO FOR TABLE` shape differs from the loader's DDL (different payload,
+missing field or index entries, another server version) it returns `False` for **every** relation
+table: the leg then deletes nothing in relation tables (fail-safe) **and** silently stops the
+legitimately-emptied-table cleanup, while every canon relation edge is reported as `missing` although
+it is present — the report reads as "the store is behind the canon" when it is not. Confirm the
+predicate against the real server before relying on relation-orphan removal.
+
+**Standing rule:** `reconcile.py --apply` must never be executed against the owner's live SurrealDB
+or Neo4j stores.
+
 **Tool defects (do not step on these):**
 
 - `tools/merge_inbox.py` and `loader/rebuild_all.py` do NOT parse command line arguments: a call with
