@@ -138,7 +138,10 @@ class FakeSurreal:
             t = q.split()[3]
             if t not in self.tables:
                 raise StmtError(f"query error: no table {t}")
-            return "OK", {"indexes": {i: {} for i in self.indexes.get(t, [])}}
+            # fields are reported too: reconcile proves table ownership from the
+            # declared schema (S-1, Surreal half)
+            return "OK", {"indexes": {i: {} for i in self.indexes.get(t, [])},
+                          "fields": {f: {} for f in self.fields.get(t, {})}}
         if q.startswith("UPSERT"):
             return "OK", self._upsert(q)
         if q.startswith("RELATE"):
@@ -152,11 +155,14 @@ class FakeSurreal:
         raise StmtError(f"query error: unsupported statement :: {q[:160]}")
 
     def _define(self, q):
-        for m in re.finditer(r"DEFINE TABLE(?: OVERWRITE)? (\w+)", q):
+        # the loader's DDL aligns keywords with runs of spaces, so every gap is
+        # matched as \s+ - a single-space pattern silently recorded nothing and
+        # left INFO FOR TABLE without fields or indexes
+        for m in re.finditer(r"DEFINE TABLE(?:\s+OVERWRITE)?\s+(\w+)", q):
             self.tables.setdefault(m.group(1), {})
-        for m in re.finditer(r"DEFINE FIELD(?: OVERWRITE)? (\S+) ON (\w+) TYPE ([^;]+)", q):
+        for m in re.finditer(r"DEFINE FIELD(?:\s+OVERWRITE)?\s+(\S+)\s+ON\s+(\w+)\s+TYPE\s+([^;]+)", q):
             self.fields.setdefault(m.group(2), {})[m.group(1)] = m.group(3).strip()
-        for m in re.finditer(r"DEFINE INDEX(?: OVERWRITE)? (\w+) ON (\w+)", q):
+        for m in re.finditer(r"DEFINE INDEX(?:\s+OVERWRITE)?\s+(\w+)\s+ON\s+(\w+)", q):
             idx = self.indexes.setdefault(m.group(2), [])
             if m.group(1) not in idx:
                 idx.append(m.group(1))

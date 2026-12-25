@@ -215,6 +215,26 @@ def test_neo4j_apply_leg_on_a_seeded_fake(monkeypatch, tmp_path):
     assert R.exit_code(again) == 0
 
 
+def test_surreal_apply_never_touches_a_foreign_table(monkeypatch, tmp_path):
+    """S-1 (Surreal half): --apply must never delete a row in a table the loader
+    does not own. A foreign table in the same database, whose rows carry a
+    `key` the canon does not contain, must be neither classified nor deleted,
+    while the genuine orphans of the abort state are still removed.
+    """
+    fs, fd, root = abort_state(monkeypatch, tmp_path)
+    fs.tables["foreign_table"] = {"f1": {"key": "not-in-canon", "props": {}},
+                                  "f2": {"key": "also-not-in-canon", "props": {}}}
+
+    dry = R.reconcile(store="surreal", client=fs, driver=fd, model=MODEL)
+    assert "foreign_table" not in [e["table"] for e in dry["surreal"]["orphan_edges"]]
+    assert [e["key"] for e in dry["surreal"]["orphan_nodes"]] == ["pat:fixture-a"]
+
+    app = R.reconcile(store="surreal", apply=True, client=fs, driver=fd, model=MODEL)
+    assert fs.tables["foreign_table"]                      # untouched
+    assert len(app["removed"]["surreal"]["nodes"]) == 1    # genuine orphans still removed
+    assert len(app["removed"]["surreal"]["edges"]) == 1
+
+
 def test_neo4j_apply_never_touches_foreign_labels(monkeypatch, tmp_path):
     """F-1: the destructive Neo4j leg must be scoped to the loader's own labels.
 

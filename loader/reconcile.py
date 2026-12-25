@@ -12,6 +12,11 @@ Guards (N-2):
        incomplete -> refuse.
 missing / stale / misplaced never block orphan removal.
 
+Scope of the destructive leg (S-1): the Surreal read is limited to the nine node
+tables plus relation tables that declare the loader's relation schema, and the
+Neo4j deletes carry the loader's label predicate - so `--apply` can never touch
+a table, node or relationship the loader does not own.
+
 W1d ruling: a canon-present row is never an orphan and never deleted. It is
 stale (report-only) with a reason in the additive stale_reasons map:
 provenance_missing / hash_mismatch / provenance_mispointed. src_line is
@@ -113,10 +118,35 @@ def canon_expectations(nodes_dir, edges_dir, root):
     return expect, errors
 
 
+RELATION_FIELDS = frozenset(("key", "evidence", "props", "src_file",
+                             "src_line", "content_hash", "src_line_id"))
+
+
+def _is_loader_relation_table(client, table):
+    """True when a relation table is one the loader created.
+
+    Surreal counterpart of the Neo4j label predicate (F-1): a table is
+    loader-owned when it declares the loader's relation schema - key, evidence,
+    props and the four provenance fields - and its `{t}_uid` unique index on
+    `key`. A foreign table in the same database is therefore never read as
+    canon edges and can never enter a delete batch, while a relation table the
+    canon legitimately emptied stays in scope (plan D4 §6, WP5 test 8 / N-2:
+    a legitimately emptied table must still be cleaned, not refused).
+    """
+    try:
+        info = client.rpc(f"INFO FOR TABLE {table};")[0]["result"]
+    except Exception:
+        return False
+    fields = set(info.get("fields", {}) or {})
+    indexes = set(info.get("indexes", {}) or {})
+    return RELATION_FIELDS <= fields and f"{table}_uid" in indexes
+
+
 def read_surreal(client):
     info = client.rpc("INFO FOR DB;")[0]["result"]
     tables = sorted(info.get("tables", {}))
-    rel_tables = [t for t in tables if t not in NODE_TABLES]
+    rel_tables = [t for t in tables if t not in NODE_TABLES
+                  and _is_loader_relation_table(client, t)]
     order = NODE_TABLES + rel_tables
     proj = "key, src_file, src_line, content_hash, src_line_id"
     results = client.rpc_batch([f"SELECT {proj} FROM {t};" for t in order], tolerate=True)
