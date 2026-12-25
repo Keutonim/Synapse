@@ -7,6 +7,13 @@ absence of that line is direct evidence that the merge leg did not execute).
 It refuses to start (exit 2) when the canon digest cannot be computed and
 aborts with exit 2 when canon_digest_before != canon_digest_after.
 
+S-4 hardening: every child rebuild runs with the canon/store redirect variables
+(KB_CANON_DIR, KB_DB, SURREAL_URL, NEO4J_URI, OLLAMA_URL) scrubbed from its
+environment, and the procedure refuses to start when they are set in this
+process - otherwise the in-process snapshots and the child rebuild could read
+different canons while canon_digest still hashes ROOT/graph + ROOT/dossiers.
+Every child environment is self-checked to carry the intended KB_FAILPOINT.
+
 compare_snapshots() is pure and is reused by the autonomous tests; main() is
 owner-gated WP11 work and is never invoked by the test suite.
 """
@@ -65,14 +72,40 @@ def _assert_no_merge(stdout):
         raise RuntimeError("merge leg executed: canon may have been rewritten")
 
 
+# S-4: variables that would redirect the loaders or the stores while the canon
+# digest still hashes ROOT/graph + ROOT/dossiers.
+REDIRECT_ENV = ("KB_CANON_DIR", "KB_DB", "SURREAL_URL", "NEO4J_URI", "OLLAMA_URL")
+
+
+def dirty_redirect_env(environ=None):
+    """Redirect variables present in `environ` (default: this process)."""
+    env = os.environ if environ is None else environ
+    return [k for k in REDIRECT_ENV if env.get(k)]
+
+
+def _child_env(env_extra=None):
+    """Child environment: redirects scrubbed, env_extra applied, self-checked.
+
+    W9 defect: this environment used to be built and then never passed to
+    subprocess.run(), so KB_FAILPOINT never reached rebuild_all.py and the
+    crash run completed normally. The self-check makes any future regression
+    fail here instead of surfacing as a silent pass in a live run.
+    """
+    env = {k: v for k, v in os.environ.items() if k not in REDIRECT_ENV}
+    env.update(env_extra or {})
+    lost = [k for k in (env_extra or {}) if k not in env]
+    if lost:
+        raise RuntimeError(f"child environment lost {lost}")
+    return env
+
+
 def _rebuild(skip_embed=True, env_extra=None):
     cmd = [sys.executable, "rebuild_all.py", "--no-merge"]
     if skip_embed:
         cmd.append("--skip-embed")
-    env = dict(os.environ)
-    env.update(env_extra or {})
+    env = _child_env(env_extra)
     r = subprocess.run(cmd, cwd=str(HERE), capture_output=True, text=True,
-                       encoding="utf-8")
+                       encoding="utf-8", env=env)
     _assert_no_merge(r.stdout)
     return r.returncode, r.stdout, r.stderr
 
@@ -86,6 +119,11 @@ def _take(path):
 
 def run_procedure(evidence, skip_embed=True,
                   failpoints=("before-neo4j", "neo4j-after-wipe")):
+    dirty = dirty_redirect_env()
+    if dirty:
+        print(f"crash_recovery: refusing to start, redirect variables set: {dirty}",
+              file=sys.stderr)
+        return 2
     ev = Path(evidence)
     ev.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -105,11 +143,16 @@ def run_procedure(evidence, skip_embed=True,
     for fp in failpoints:
         rc, out, err = _rebuild(skip_embed=skip_embed, env_extra={"KB_FAILPOINT": fp})
         want_rc, marker, forbidden = FAILPOINT_EXPECTED[fp]
-        observed[fp] = {"parent_exit": rc, "marker_present": marker in out,
+        # D5 / D-2: the expected parent exit code is asserted explicitly, so a
+        # failpoint that does not fire is an error and never a silent pass.
+        observed[fp] = {"expected_exit": want_rc, "parent_exit": rc,
+                        "marker_present": marker in out,
                         "completion_absent": forbidden not in out}
-        if rc != want_rc or marker not in out or forbidden in out:
+        observed[fp]["met"] = (rc == want_rc and marker in out
+                                and forbidden not in out)
+        if not observed[fp]["met"]:
             print(f"crash_recovery: failpoint {fp} observable pair not met "
-                  f"(rc={rc})", file=sys.stderr)
+                  f"(expected exit {want_rc}, got {rc})", file=sys.stderr)
             return 2
         snaps[f"crashed_{fp}"] = _take(ev.parent / f"crash-{fp}.json")
 
