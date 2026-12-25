@@ -310,3 +310,155 @@ def test_nothing_is_written_when_kb_evidence_dir_is_unset(monkeypatch, tmp_path)
     assert _emit("A3-dryrun.json", R.reconcile(store="surreal", client=fs, driver=fd,
                                                model=MODEL)) is None
     assert not list(tmp_path.glob("A3-*.json"))
+
+
+# ------------------------------------------------- 10 (W1d ruling, plan WP5)
+
+FOUR = R.FOUR
+
+
+def _stale_keys(section):
+    return [e["record_key"] for e in section["stale"]]
+
+
+def _node_keys(section):
+    return [e["key"] for e in section["orphan_nodes"]]
+
+
+def test_w1d_provenance_missing_is_stale_and_never_deleted(monkeypatch, tmp_path):
+    """10 (i): a canon-present row without the four fields is stale with
+    provenance_missing, never an orphan, and --apply deletes nothing."""
+    fs, fd, root = prepare(monkeypatch, tmp_path, *canon_v1_objects())
+    load_both()
+    fake_embed_stage(fs)
+    row = fs.tables["tech"]["fixture-b"]
+    for f in FOUR:
+        row.pop(f, None)
+
+    s = R.reconcile(store="surreal", client=fs, driver=fd, model=MODEL)["surreal"]
+    assert "tech:fixture-b" in _stale_keys(s)
+    assert s["stale_reasons"]["tech:fixture-b"] == "provenance_missing"
+    assert "tech:fixture-b" not in _node_keys(s)
+    assert s["rows_without_provenance"] == 1
+
+    app = R.reconcile(store="surreal", apply=True, client=fs, driver=fd, model=MODEL)
+    assert app["refused"] is None
+    assert app["removed"]["surreal"] == {"nodes": [], "edges": [], "vectors": []}
+    assert "fixture-b" in fs.tables["tech"]           # left in place
+
+
+def test_w1d_hash_mismatch_is_stale(monkeypatch, tmp_path):
+    """10 (ii)"""
+    fs, fd, root = prepare(monkeypatch, tmp_path, *canon_v1_objects())
+    load_both()
+    fs.tables["tech"]["fixture-b"]["content_hash"] = "0" * 64
+    s = R.reconcile(store="surreal", client=fs, driver=fd, model=MODEL)["surreal"]
+    assert "tech:fixture-b" in _stale_keys(s)
+    assert s["stale_reasons"]["tech:fixture-b"] == "hash_mismatch"
+    assert "tech:fixture-b" not in _node_keys(s)
+
+
+def test_w1d_mispointed_provenance_is_stale(monkeypatch, tmp_path):
+    """10 (iii): src_file / src_line_id / a src_line that resolves to another
+    record are all provenance_mispointed, never an orphan."""
+    for mutate in ("src_file", "src_line_id", "src_line"):
+        fs, fd, root = prepare(monkeypatch, tmp_path, *canon_v1_objects())
+        load_both()
+        row = fs.tables["tech"]["fixture-b"]
+        if mutate == "src_file":
+            row["src_file"] = "nodes/other.jsonl"
+        elif mutate == "src_line_id":
+            row["src_line_id"] = "nodes/collected.jsonl#tech:other@deadbeefdeadbeef"
+        else:
+            row["src_line"] = 1        # line 1 of the canon is pat:fixture-a
+        s = R.reconcile(store="surreal", client=fs, driver=fd, model=MODEL)["surreal"]
+        assert s["stale_reasons"].get("tech:fixture-b") == "provenance_mispointed", mutate
+        assert "tech:fixture-b" not in _node_keys(s)
+
+
+def test_w1d_shifted_src_line_that_still_resolves_is_not_stale(monkeypatch, tmp_path):
+    """10 (iv): src_line is revision-scoped and never used for equality."""
+    nodes, edges = canon_v1_objects()
+
+    # (a) the canon is re-ordered, the record moves to line 4 and the row is
+    #     re-stamped with the shifted line -> still resolves -> not stale
+    fs, fd, root = prepare(monkeypatch, tmp_path, nodes, edges)
+    load_both()
+    (root / "nodes" / "collected.jsonl").write_text("\n".join([
+        json.dumps(nodes[0], ensure_ascii=False), "",
+        "// reordered", json.dumps(nodes[1], ensure_ascii=False),
+        json.dumps(nodes[2], ensure_ascii=False)]), encoding="utf-8")
+    fs.tables["tech"]["fixture-b"]["src_line"] = 4
+    s = R.reconcile(store="surreal", client=fs, driver=fd, model=MODEL)["surreal"]
+    assert "tech:fixture-b" not in _stale_keys(s)
+    assert "tech:fixture-b" not in s["stale_reasons"]
+    # the row that was NOT re-stamped now resolves to another line -> mispointed
+    assert s["stale_reasons"].get("proj:fixture-c") == "provenance_mispointed"
+
+    # (b) the row's src_line differs from the canon's current line for that
+    #     record, yet still resolves to the same record -> not stale
+    fs2, fd2, root2 = prepare(monkeypatch, tmp_path, nodes, edges)
+    load_both()
+    (root2 / "nodes" / "collected.jsonl").write_text("\n".join([
+        json.dumps(nodes[0], ensure_ascii=False),
+        json.dumps(nodes[1], ensure_ascii=False),
+        json.dumps(nodes[2], ensure_ascii=False), "",
+        json.dumps(nodes[1], ensure_ascii=False)]), encoding="utf-8")
+    s2 = R.reconcile(store="surreal", client=fs2, driver=fd2, model=MODEL)["surreal"]
+    assert "tech:fixture-b" not in _stale_keys(s2)
+
+
+def test_w1d_same_cases_on_the_neo4j_legs(monkeypatch, tmp_path):
+    """10 (v)"""
+    cases = [("node", "missing", "provenance_missing", 1),
+             ("node", "hash", "hash_mismatch", 1),
+             ("node", "mispointed", "provenance_mispointed", 1),
+             ("edge", "missing", "provenance_missing", 2),
+             ("edge", "hash", "hash_mismatch", 2),
+             ("edge", "mispointed", "provenance_mispointed", 2)]
+    for leg, mutation, want, other_line in cases:
+        fs, fd, root = prepare(monkeypatch, tmp_path, *canon_v1_objects())
+        load_both()
+        if leg == "node":
+            target, rk = fd.nodes["tech:fixture-b"], "tech:fixture-b"
+        else:
+            target = fd.edges[("proj:fixture-c", "USES", "tech:fixture-b")]
+            rk = "proj:fixture-c|USES|tech:fixture-b"
+        if mutation == "missing":
+            for f in FOUR:
+                target.pop(f, None)
+        elif mutation == "hash":
+            target["content_hash"] = "0" * 64
+        else:
+            target["src_line"] = other_line     # resolves to another record
+        rep = R.reconcile(store="neo4j", driver=fd, model=MODEL)["neo4j"]
+        assert rep["stale_reasons"].get(rk) == want, (leg, mutation, rep["stale_reasons"])
+        assert rk not in _stale_keys(rep) or rep["stale_reasons"][rk] == want
+        assert rk not in [e["key"] for e in rep["orphan_edges"]]
+        assert "tech:fixture-b" not in [e["id"] for e in rep["orphan_nodes"]]
+
+
+def test_w1d_shifted_src_line_is_not_stale_on_neo4j(monkeypatch, tmp_path):
+    nodes, edges = canon_v1_objects()
+    fs, fd, root = prepare(monkeypatch, tmp_path, nodes, edges)
+    load_both()
+    (root / "nodes" / "collected.jsonl").write_text("\n".join([
+        json.dumps(nodes[0], ensure_ascii=False), "",
+        "// reordered", json.dumps(nodes[1], ensure_ascii=False),
+        json.dumps(nodes[2], ensure_ascii=False)]), encoding="utf-8")
+    fd.nodes["tech:fixture-b"]["src_line"] = 4
+    rep = R.reconcile(store="neo4j", driver=fd, model=MODEL)["neo4j"]
+    assert "tech:fixture-b" not in _stale_keys(rep)
+
+
+def test_w1d_apply_still_removes_orphans_and_never_touches_stale(monkeypatch, tmp_path):
+    """10 (vi)"""
+    fs, fd, root = abort_state(monkeypatch, tmp_path)
+    fs.tables["tech"]["fixture-b"]["content_hash"] = "0" * 64
+    app = R.reconcile(store="surreal", apply=True, client=fs, driver=fd, model=MODEL)
+    assert app["refused"] is None                       # stale never blocks removal
+    assert app["surreal"]["stale_reasons"]["tech:fixture-b"] == "hash_mismatch"
+    assert len(app["removed"]["surreal"]["nodes"]) == 1
+    assert len(app["removed"]["surreal"]["edges"]) == 1
+    assert not any(r.get("key") == "pat:fixture-a" for r in fs.tables["pattern"].values())
+    assert any(r.get("key") == "tech:fixture-b" for r in fs.tables["tech"].values())

@@ -11,6 +11,12 @@ Guards (N-2):
   G-2  any canon record that fails to derive makes the expectation set
        incomplete -> refuse.
 missing / stale / misplaced never block orphan removal.
+
+W1d ruling: a canon-present row is never an orphan and never deleted. It is
+stale (report-only) with a reason in the additive stale_reasons map:
+provenance_missing / hash_mismatch / provenance_mispointed. src_line is
+revision-scoped: it is never compared for equality, only resolved against the
+current canon file.
 """
 import argparse
 import json
@@ -55,9 +61,12 @@ def _iter_canon(dir_path, root, errors):
 
 
 def canon_expectations(nodes_dir, edges_dir, root):
-    """Expectations from the canon only, through the loader's own rules."""
+    """Expectations from the canon only, through the loader's own rules.
+
+    line_index (W1d ruling): {src_file: {line_no: (record_key, content_hash)}},
+    built from the same canon read - no second file pass."""
     expect = {"nodes": {}, "edges": {}, "nodes_by_table": {},
-              "edge_keys": {}, "edges_by_key": {}}
+              "edge_keys": {}, "edges_by_key": {}, "line_index": {}}
     errors = []
     for src_file, ln, o in _iter_canon(nodes_dir, root, errors):
         try:
@@ -81,7 +90,8 @@ def canon_expectations(nodes_dir, edges_dir, root):
         if bad:
             continue
         prov = P.stamp(src_file, ln, nid, o)
-        expect["nodes"][nid] = dict(prov, tables=tables)
+        expect["nodes"][nid] = dict(prov, tables=tables, record_key=nid)
+        expect["line_index"].setdefault(src_file, {})[ln] = (nid, prov["content_hash"])
         for t in tables:
             expect["nodes_by_table"].setdefault(t, set()).add(nid)
     for src_file, ln, o in _iter_canon(edges_dir, root, errors):
@@ -96,7 +106,8 @@ def canon_expectations(nodes_dir, edges_dir, root):
         triple = P.edge_record_key(src, etype, dst)
         prov = P.stamp(src_file, ln, triple, o)
         rel, key = LG.rel_table(o), LG.edge_key(o)
-        expect["edges"][triple] = dict(prov, rel_table=rel, key=key)
+        expect["edges"][triple] = dict(prov, rel_table=rel, key=key, record_key=triple)
+        expect["line_index"].setdefault(src_file, {})[ln] = (triple, prov["content_hash"])
         expect["edge_keys"].setdefault(rel, {})[key] = triple
         expect["edges_by_key"][key] = (triple, rel)
     return expect, errors
@@ -132,7 +143,25 @@ def read_neo4j(driver):
 
 
 def _missing_prov(row):
-    return any(f not in row or row[f] is None for f in FOUR)
+    return any(row.get(f) in (None, "") for f in FOUR)
+
+
+def stale_reason(row_prov, exp, canon_line_index):
+    """W1d ruling: why a canon-present row cannot be verified against its canon
+    record, or None when it can. src_line is revision-scoped: it is never
+    compared for equality, only resolved against the current canon file."""
+    fields = ("src_file", "src_line", "content_hash", "src_line_id")
+    if any(row_prov.get(f) in (None, "") for f in fields):
+        return "provenance_missing"
+    if row_prov["content_hash"] != exp["content_hash"]:
+        return "hash_mismatch"
+    if (row_prov["src_file"] != exp["src_file"]
+            or row_prov["src_line_id"] != exp["src_line_id"]):
+        return "provenance_mispointed"
+    hit = canon_line_index.get(row_prov["src_file"], {}).get(row_prov["src_line"])
+    if hit is None or hit != (exp["record_key"], exp["content_hash"]):
+        return "provenance_mispointed"
+    return None
 
 
 def _entry(table, key, **extra):
@@ -147,6 +176,8 @@ def _sorted(entries):
 
 
 def classify_surreal(rows, vectors, expect, model):
+    index = expect["line_index"]
+    reasons = {}
     out = {"orphan_nodes": [], "orphan_edges": [], "orphan_vectors": [],
            "stale": [], "missing": [], "misplaced": [], "stale_vectors": [],
            "rows_without_provenance": 0}
@@ -163,10 +194,13 @@ def classify_surreal(rows, vectors, expect, model):
                 out["orphan_nodes"].append(_entry(t, key))
             elif key not in expect["nodes_by_table"].get(t, set()):
                 out["misplaced"].append(_entry(t, key, record_key=key))
-            elif prov_missing or row.get("content_hash") != exp["content_hash"]:
-                out["stale"].append(_entry(t, key, record_key=key,
-                                           stored_hash=row.get("content_hash"),
-                                           canon_hash=exp["content_hash"]))
+            else:
+                reason = stale_reason(row, exp, index)
+                if reason:
+                    out["stale"].append(_entry(t, key, record_key=key,
+                                               stored_hash=row.get("content_hash"),
+                                               canon_hash=exp["content_hash"]))
+                    reasons[key] = reason
         else:
             seen_edges.setdefault(t, set()).add(key)
             canon_edge = expect["edges_by_key"].get(key)
@@ -178,10 +212,12 @@ def classify_surreal(rows, vectors, expect, model):
                     out["misplaced"].append(_entry(t, key, record_key=triple))
                 else:
                     exp = expect["edges"][triple]
-                    if prov_missing or row.get("content_hash") != exp["content_hash"]:
+                    reason = stale_reason(row, exp, index)
+                    if reason:
                         out["stale"].append(_entry(t, key, record_key=triple,
                                                    stored_hash=row.get("content_hash"),
                                                    canon_hash=exp["content_hash"]))
+                        reasons[triple] = reason
     for nid, exp in expect["nodes"].items():
         for t in exp["tables"]:
             if nid not in seen_nodes.get(t, set()):
@@ -207,10 +243,13 @@ def classify_surreal(rows, vectors, expect, model):
     for k in ("orphan_nodes", "orphan_edges", "orphan_vectors", "stale",
               "missing", "misplaced", "stale_vectors"):
         out[k] = _sorted(out[k])
+    out["stale_reasons"] = {k: reasons[k] for k in sorted(reasons)}
     return out
 
 
 def classify_neo4j(node_rows, edge_rows, expect):
+    index = expect["line_index"]
+    reasons = {}
     out = {"orphan_nodes": [], "orphan_edges": [], "stale": [], "missing": [],
            "misplaced": [], "rows_without_provenance": 0}
     seen_nodes, seen_edges = set(), set()
@@ -221,10 +260,13 @@ def classify_neo4j(node_rows, edge_rows, expect):
         exp = expect["nodes"].get(nid)
         if exp is None:
             out["orphan_nodes"].append(_entry(label, nid, id=nid))
-        elif _missing_prov(rec) or rec.get("content_hash") != exp["content_hash"]:
-            out["stale"].append(_entry(label, nid, record_key=nid,
-                                       stored_hash=rec.get("content_hash"),
-                                       canon_hash=exp["content_hash"]))
+        else:
+            reason = stale_reason(rec, exp, index)
+            if reason:
+                out["stale"].append(_entry(label, nid, record_key=nid,
+                                           stored_hash=rec.get("content_hash"),
+                                           canon_hash=exp["content_hash"]))
+                reasons[nid] = reason
         if _missing_prov(rec):
             out["rows_without_provenance"] += 1
     for rec in edge_rows:
@@ -234,10 +276,13 @@ def classify_neo4j(node_rows, edge_rows, expect):
         if exp is None:
             out["orphan_edges"].append(_entry(rec["type"], triple, src=rec["src"],
                                               type=rec["type"], dst=rec["dst"]))
-        elif _missing_prov(rec) or rec.get("content_hash") != exp["content_hash"]:
-            out["stale"].append(_entry(rec["type"], triple, record_key=triple,
-                                       stored_hash=rec.get("content_hash"),
-                                       canon_hash=exp["content_hash"]))
+        else:
+            reason = stale_reason(rec, exp, index)
+            if reason:
+                out["stale"].append(_entry(rec["type"], triple, record_key=triple,
+                                           stored_hash=rec.get("content_hash"),
+                                           canon_hash=exp["content_hash"]))
+                reasons[triple] = reason
         if _missing_prov(rec):
             out["rows_without_provenance"] += 1
     for nid in expect["nodes"]:
@@ -249,6 +294,7 @@ def classify_neo4j(node_rows, edge_rows, expect):
                                          record_key=triple))
     for k in ("orphan_nodes", "orphan_edges", "stale", "missing", "misplaced"):
         out[k] = _sorted(out[k])
+    out["stale_reasons"] = {k: reasons[k] for k in sorted(reasons)}
     return out
 
 
@@ -400,7 +446,7 @@ def _print(report, quiet):
             continue
         for k in sorted(sec):
             v = sec[k]
-            if isinstance(v, list):
+            if isinstance(v, (list, dict)):
                 print(f"  {section}.{k}: {len(v)}")
             else:
                 print(f"  {section}.{k}: {v}")
