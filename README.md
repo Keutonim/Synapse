@@ -19,7 +19,7 @@ flowchart LR
     E --> V
     V -->|gates the build| S[(SurrealDB: BM25 + HNSW kNN)]
     V --> O[Ollama embeddings] --> NEO[(Neo4j: graph traversals)]
-    S --> Q[ask.py CLI · kb_* MCP tools (read-only)]
+    S --> Q["ask.py CLI · kb_* MCP tools (read-only)"]
     NEO --> Q
     Q --> AG[AI agent]
     Q --> UI[Local web explorer]
