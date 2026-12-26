@@ -55,7 +55,7 @@ Per component (targeted, from `<repo-root>`):
 
 ```
 powershell -File tools\surreal.ps1 start
-powershell -File tools\neo4j.ps1 start        # needs JDK 21 in C:\Program Files\Eclipse Adoptium
+powershell -File tools\neo4j.ps1 start        # needs JDK 21 (Windows: C:\Program Files\Eclipse Adoptium; Linux/WSL: JAVA_HOME)
 powershell -File ui\ui.ps1 start
 powershell -File tools\ollama.ps1 start       # rarely needed: the Ollama tray app keeps serve :11434 up itself
 ```
@@ -131,7 +131,7 @@ uv run python ask.py sql "SELECT * FROM pattern WHERE search_txt @@ 'binding'"  
 uv run python ask.py neo "MATCH (a)-[r:SOLVES]->(b) RETURN a.id AS src, b.id AS dst ORDER BY src, dst LIMIT 10"   # read-only Cypher
 ```
 
-- `neo` is read-only: the tool forbids mutation words (a block list with case/whitespace normalization).
+- `neo` blocks the write keywords (`create`, `merge`, `delete`, `detach`, `set`, `drop`, `remove`) by word-boundary match after stripping string literals, but not camelCase CALL procedures (`CALL db.createLabel(...)` passes this guard; `kb_neo` blocks it). Do not mutate Neo4j via `ask.py neo`.
 - Direct full-text search over nodes: Surreal `SELECT * FROM pattern WHERE search_txt @@ '<text>'` /
   Neo4j `CALL db.index.fulltext.queryNodes('pattern_ftx','<text>') YIELD node,score ...`.
 
@@ -140,7 +140,7 @@ uv run python ask.py neo "MATCH (a)-[r:SOLVES]->(b) RETURN a.id AS src, b.id AS 
 | Tool | Contract |
 |---|---|
 | `kb_search(text, limit=12)` | hybrid BM25+vector; CONTAINS fallback when BM25 finds 0 hits; returns `{results:[{id,label,name,score,snippet,provenance}], contains_used, warnings}` — every item carries `provenance: {src_line_id, src_file, src_line, content_hash}` |
-| `kb_node(id)` | full node record (no embedding): key/labels/props/evidence[]/confidence plus the four provenance fields and a top-level `provenance` object; errors `not_found` / `invalid_id` |
+| `kb_node(id)` | full node record (no embedding): key/labels/props/evidence[]/confidence plus the four provenance fields and a top-level `provenance` object; errors `not_found` / `invalid_id` / `store_unavailable` / `query_error` |
 | `kb_neighbors(id)` | `{id, out:{type:[ids]}, in:{type:[ids]}, edges:[{type,direction,src,dst,provenance}]}`; directions are classified on the server, `edges` is sorted by (direction, type, src, dst) |
 | `kb_stats()` | `{labels, confidence, edge_types, health:{surreal,neo4j}}` from the live stores |
 | `kb_neo(cypher)` | read-only guard + execution; `{rows}` or `{error: read_only / store_unavailable / query_error}` |
@@ -159,8 +159,8 @@ kb_neo        {"cypher": "MATCH (a)-[r:SOLVES]->(b) RETURN a.id AS src, b.id AS 
   Provenance (`src_file`/`src_line`/`content_hash`/`src_line_id`) is whatever the last rebuild wrote;
   `src_line` is revision-scoped, so it may point at a different line after a merge.
 - `kb_sql` is NOT implemented (raw SurrealQL is available through `ask.py sql`). When a store is
-  unavailable: `{"error":"store_unavailable", "hint":"tools/start-all.ps1 start"}`: bring the stack
-  up (§2) and repeat the query.
+  unavailable: `{"error":"store_unavailable", "hint":"tools/start-all.ps1 start (Windows) | tools/start-all.sh (Linux)"}`:
+  bring the stack up (§2) and repeat the query.
 
 ### 3.3 Which one to pick
 
@@ -195,13 +195,13 @@ kb_neo        {"cypher": "MATCH (a)-[r:SOLVES]->(b) RETURN a.id AS src, b.id AS 
 3. Validator check: `loader\.venv\Scripts\python.exe loader\validate.py` → `problems=0`.
    The validator is a mandatory gate: it blocks duplicate ids, dangling references and secret-like strings.
 4. Store rebuild, from the `loader` directory: `.venv\Scripts\python.exe rebuild_all.py [--skip-embed]`
-   (the full pipeline: merge inbox → validate → surreal → embed → neo4j; requires Surreal and Neo4j up).
+   (the full pipeline: merge inbox → validate → surreal → embed → neo4j; requires Surreal and Neo4j up,
+   and Ollama whenever any Pattern row needs embedding — `--skip-embed` skips that leg).
    The `--skip-embed` flag is for when the Ollama embeddings must not be touched (for example, a parallel
    ingest): new nodes stay without vectors, full-text search is unaffected.
 5. Retrievability check: `kb_stats` / `ask.py stats` / `GET /api/stats`, the counters grew;
    `kb_node("<new id>")` returns the node with evidence.
-6. Reconciliation check (from `loader/`): `uv run python reconcile.py` — canon-driven, dry-run by
-   default; it reports orphans, stale, missing and misplaced rows. `--apply` removes orphans only.
+6. Reconciliation check (from `loader/`): `uv run python reconcile.py [--apply] [--store all|surreal|neo4j] [--json FILE] [--quiet]` — canon-driven, dry-run by default; it reports orphans, stale, missing and misplaced rows (`stale_reasons`: `provenance_missing` / `hash_mismatch` / `provenance_mispointed`; also `stale_vectors`, `rows_without_provenance`). Exit codes: `0` clean, `1` differences, `2` error or `--apply` guard refusal (G-1 / G-2, all-or-nothing, nothing deleted). `--apply` removes orphans only.
 
 **Scope of `--apply` and its fail-safe caveat.** The destructive leg can only reach what the loader
 created: on SurrealDB the nine node tables plus the relation tables that pass the ownership predicate
@@ -222,19 +222,34 @@ predicate against the real server before relying on relation-orphan removal.
 **Standing rule:** `reconcile.py --apply` must never be executed against the owner's live SurrealDB
 or Neo4j stores.
 
+**Maintenance CLIs** (from `loader/`):
+
+- `uv run python snapshot.py --out FILE [--store all|surreal|neo4j] [--spot N]` — read-only snapshot:
+  counts, hash sets, row digests, optional provenance spot check against canon; exit `0` ok / `2` error.
+- `uv run python crash_recovery.py --evidence FILE [--skip-embed|--with-embed] [--failpoints a,b]` —
+  live crash-recovery procedure (rebuild path only; every rebuild passes `--no-merge`; refuses to start
+  on redirect env or a canon-digest change); exit `0` converged / `1` mismatch / `2` error.
+- Failpoints (`loader/failpoints.py`, test-only; inert unless the name matches): `KB_FAILPOINT=<name>`
+  or `rebuild_all.py --failpoint NAME`; names `before-neo4j` (exit 137), `neo4j-after-wipe`,
+  `before-purge` (exit 1).
+- Env overrides: `KB_CANON_DIR` (canon root with `nodes/` and `edges/`; default the repo `graph/`),
+  `KB_DB` (SurrealDB database, default `kg`), `KB_EVIDENCE_DIR` (test-only: where the autonomous
+  reconcile test writes its artifacts).
+
 **Tool defects (do not step on these):**
 
-- `tools/merge_inbox.py` and `loader/rebuild_all.py` do NOT parse command line arguments: a call with
-  `--help` IRREVERSIBLY executes the merge of all pending inboxes into the canonical layer. Pass no
-  flags to these scripts (except the documented `--skip-embed`, `--no-merge` and
-  `--failpoint NAME` of `rebuild_all.py`). `--no-merge` skips the merge leg entirely, so a rebuild
-  never rewrites the canonical layer; `--failpoint NAME` is test-only crash injection, equivalent to
-  `KB_FAILPOINT`.
+- `tools/merge_inbox.py` and `loader/rebuild_all.py` have no argument parser: `--help` still runs the
+  pipeline, and for `rebuild_all.py` that includes the merge of all pending inboxes into the canonical
+  layer. The recognized flags are only `--skip-embed`, `--no-merge` (skips the merge leg entirely, so a
+  rebuild never rewrites the canonical layer) and `--failpoint NAME` (test-only crash injection,
+  equivalent to `KB_FAILPOINT`). The merge leg runs only when `inbox/*/graph/*.jsonl` matches at least
+  one file.
 - System python has no `neo4j` driver and breaks the rebuild at the `load_neo4j` step: use ONLY
   `loader\.venv\Scripts\python.exe` (or `uv run python` from the `loader` directory).
-- The merge takes ALL pending inboxes at once (it iterates `inbox/*/graph/*.jsonl`), so the canonical
-  counter grows beyond one ingest's contribution; that is normal. The merge is idempotent, the
-  canonical layer never shrinks.
+- The merge takes ALL pending inboxes at once (it iterates `inbox/*/graph/nodes.jsonl`,
+  `inbox/*/graph/nodes/*.jsonl`, `inbox/*/graph/edges.jsonl` and `inbox/*/graph/edges/*.jsonl`), so the
+  canonical counter grows beyond one ingest's contribution; that is normal. The merge is idempotent,
+  the canonical layer never shrinks.
 
 **Record schema (ONTOLOGY.md + `loader/validate.py`):**
 
@@ -257,6 +272,13 @@ or Neo4j stores.
 - Hand-editing canonical files is a deliberate exception; the standard path is inbox → merge → validate
   → rebuild. Discuss disputed cases with the repository maintainer.
 
+**General final summary md.** Create the final summary as a real markdown file inside this project
+tree, on the working branch (e.g. `dossiers/records/<project>/<campaign>/final-summary.md`); in a
+git repository with a branch, commit it there so the branch tracks it. The deliverable is that
+file with the summary content — a link, shortcut or pointer note to a file in a scratch, temp or
+session directory outside the project, or any external path that may later be deleted, is never
+an acceptable deliverable.
+
 ## 5. The kb-mcp connector
 
 - **What it is:** `loader/kb_mcp.py`, a read-only MCP server on top of FastMCP (stdio, pin
@@ -275,6 +297,7 @@ or Neo4j stores.
   After the config edit, an **MCP client restart** is needed for the tools to appear. An env block is
   not needed: pass files are read at runtime, `SURREAL_URL`/`NEO4J_URI` default to loopback.
   stdio = spawn by the client, no daemon.
+  Linux/WSL uses `loader/.venv/bin/python` in the same JSON (`README.md` shows both shapes).
 - **Read-only guarantee:** `kb_neo` filters mutations before any connection (a word-boundary block list
   with normalization: `SET` split across a newline/tab/case does not pass; CALL invocations of the
   `db.createLabel`, `apoc.create.*`, `apoc.merge.*` kind are blocked; read procedures and literals with
@@ -284,8 +307,11 @@ or Neo4j stores.
   layer, and Neo4j mutation by agents is forbidden by the taboos (§6). Reconciliation is the
   sanctioned comparison path: `reconcile.py` is canon-driven, dry-run by default, and its
   `--apply` removes orphans only.
-- **Tests/checks:** `loader/tests/test_kb_mcp.py` (from `loader/`: `uv run pytest tests/ -q`, a live
-  contract suite that requires the stack up).
+- **Tests/checks:** `loader/tests/test_kb_mcp.py` is the live contract suite (needs the stack up:
+  `uv run pytest tests/test_kb_mcp.py -q` from `loader/`); the rest of the suite is stub-based:
+  `uv run pytest tests --ignore=tests/test_kb_mcp.py -q`. CI runs the stub-based subset only
+  (`.github/workflows/ci.yml` ignores `test_kb_mcp.py` and runs the provenance, snapshot, reconcile
+  and crash-recovery suites).
 
 ## 6. Taboos (critical rules)
 
@@ -312,6 +338,7 @@ Additionally:
 | Graph schema (labels, edges, evidence/confidence) | `<repo-root>\ONTOLOGY.md` |
 | Stack decisions (why SurrealDB + Neo4j, versions, ops findings) | `<repo-root>\ADR-001-stack.md` |
 | Quick start and agent mode | `<repo-root>\README.md` |
+| Loader modules, reconcile scope/caveat, env overrides | `<repo-root>\loader\README.md` |
 
 Disputed and out-of-scope cases (hand-editing the canonical layer, commits, config edits, mcp 2.x
 migration, changing the embed model) escalate to the project maintainer.
