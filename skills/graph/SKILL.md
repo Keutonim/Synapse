@@ -55,7 +55,7 @@ Per component (targeted, from `<repo-root>`):
 
 ```
 powershell -File tools\surreal.ps1 start
-powershell -File tools\neo4j.ps1 start        # needs JDK 21 (Windows: C:\Program Files\Eclipse Adoptium; Linux/WSL: JAVA_HOME)
+powershell -File tools\neo4j.ps1 start        # needs JDK 21 (Windows: default Adoptium JDK 21 install directory; Linux/WSL: JAVA_HOME)
 powershell -File ui\ui.ps1 start
 powershell -File tools\ollama.ps1 start       # rarely needed: the Ollama tray app keeps serve :11434 up itself
 ```
@@ -273,7 +273,7 @@ or Neo4j stores.
   → rebuild. Discuss disputed cases with the repository maintainer.
 
 **General final summary md.** Create the final summary as a real markdown file inside this project
-tree, on the working branch (e.g. `dossiers/records/<project>/<campaign>/final-summary.md`); in a
+tree, on the working branch (e.g. a `final-summary.md` under this project's own records directory for that campaign); in a
 git repository with a branch, commit it there so the branch tracks it. The deliverable is that
 file with the summary content — a link, shortcut or pointer note to a file in a scratch, temp or
 session directory outside the project, or any external path that may later be deleted, is never
